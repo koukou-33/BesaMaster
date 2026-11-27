@@ -256,6 +256,90 @@ def compare_command(
         )
 
 
+@app.command("changes")
+def changes_command(
+    run: Annotated[str, typer.Option()],
+    metric: Annotated[str, typer.Option()],
+    cell: str | None = None,
+    crnti: str | None = None,
+    file_id: str | None = None,
+    domain_id: str | None = None,
+    start_slot: int | None = None,
+    end_slot: int | None = None,
+    window: int = 5,
+    min_delta: float = 1.0,
+    max_gap_slots: int = 1,
+    max_events: int = 100,
+    workspace: Path | None = None,
+):
+    """Find raw-value mean-shift/spike candidates within contiguous entity segments."""
+    from srs_agent.analysis.changes import detect_changes
+
+    with data_errors():
+        emit(
+            detect_changes(
+                open_workspace(workspace),
+                QueryScope(
+                    run_id=run,
+                    metric=metric,
+                    cell=cell,
+                    crnti=crnti,
+                    file_id=file_id,
+                    domain_id=domain_id,
+                    start_slot=start_slot,
+                    end_slot=end_slot,
+                ),
+                window=window,
+                min_delta=min_delta,
+                max_gap_slots=max_gap_slots,
+                max_events=max_events,
+            )
+        )
+
+
+@app.command("coupling")
+def coupling_command(
+    run: Annotated[str, typer.Option()],
+    metric: Annotated[str, typer.Option()],
+    metric_y: Annotated[str, typer.Option()],
+    third_metric: str | None = None,
+    cell: str | None = None,
+    crnti: str | None = None,
+    file_id: str | None = None,
+    domain_id: str | None = None,
+    start_slot: int | None = None,
+    end_slot: int | None = None,
+    max_lag_slots: int = 4,
+    min_pairs: int = 5,
+    max_gap_slots: int = 1,
+    workspace: Path | None = None,
+):
+    """Scan exact-slot Spearman lags within entities; no physical or causal claims."""
+    from srs_agent.analysis.coupling import analyze_coupling
+
+    with data_errors():
+        emit(
+            analyze_coupling(
+                open_workspace(workspace),
+                QueryScope(
+                    run_id=run,
+                    metric=metric,
+                    cell=cell,
+                    crnti=crnti,
+                    file_id=file_id,
+                    domain_id=domain_id,
+                    start_slot=start_slot,
+                    end_slot=end_slot,
+                ),
+                metric_y,
+                third_metric=third_metric,
+                max_lag_slots=max_lag_slots,
+                min_pairs=min_pairs,
+                max_gap_slots=max_gap_slots,
+            )
+        )
+
+
 @app.command("model-check")
 def model_check():
     """Send one synthetic JSON probe to the configured model; no CSV data is sent."""

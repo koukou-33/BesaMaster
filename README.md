@@ -95,6 +95,17 @@ python -m venv .venv
 
 `--min-samples` 默认每侧至少 5 个有效样本；稀疏/未知分层不进入共同支持，但保留在组总体审计中。分桶用 `floor(raw_value / bin_width)`，桶区间左闭右开；不推断物理单位。结果仅为描述性差异，不给显著性、置信区间或因果结论。最多 20 个 run、总计 20 万条观测，超限要求缩小小区/UE 范围，不自动采样。
 
+## 突变候选与指标联动
+
+```powershell
+.\.venv\Scripts\srs-agent.exe changes --run sample-01 --cell 2 --metric usrRsrp --window 5 --min-delta 3
+.\.venv\Scripts\srs-agent.exe coupling --run sample-01 --cell 2 --metric usrRsrp --metric-y preSinr --third-metric srsUeNiDb --max-lag-slots 4
+```
+
+`changes` 按同文件/domain/小区/UE 的连续片段输出均值/分位数、按实际 slot 回归的斜率、跳变/振荡、IQR、连续性摘要，以及窗口均值变化和孤立尖峰候选。阈值为显式原始值工程参数，不是显著性或物理阈值。默认只连接相邻原始记录且 slot 间隔 ≤1 的点；可通过 `--max-gap-slots` 明确放宽。样例采样稀疏，默认可能没有足够连续点；无候选不等于没有异常。
+
+`coupling` 仅在同实体连续片段内精确 slot 配对，计算含并列秩处理的 Spearman 及局部时滞扫描；正 lag 表示 X(t) 与 Y(t+lag)。重复实体时间点全部排除，缺测/流控影响处断开，不插值。常量或不足 `--min-pairs` 的输入为未知；第三指标提供同时刻的描述性对照。最佳时滞是探索结果，不代表因果或通过物理预期校验。所有事件/配对均保留记录 ID，结果保存为不可变证据。
+
 ## 模型配置
 
 沿用 Analysis-Helper 的 `LLM_*` 环境变量：复制 `.env.example` 为本地 `.env`，设置 provider、base URL、model 和 key。操作系统环境变量优先于 `.env`。模型配置仅由模型命令加载，不影响离线预检。
