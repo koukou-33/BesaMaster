@@ -86,7 +86,7 @@ def cancel_job(workspace, job_id):
     return {"job_id": job_id, "cancel_requested": True}
 
 
-async def start_job(workspace, request, planner):
+def create_job(workspace, request, plan=None):
     snapshot, catalog = inputs(workspace, request)
     job_id = "job_" + uuid4().hex
     folder = workspace._inside(f"jobs/{job_id}")
@@ -104,8 +104,25 @@ async def start_job(workspace, request, planner):
         "spent_seconds": 0.0,
         "model_calls": 0,
     }
+    if plan is not None:
+        validate_plan(plan, request, catalog)
+        state["plan"] = plan.model_dump()
+        state["goals"] = [
+            {
+                "index": i,
+                "action": action.model_dump(),
+                "fingerprint": fingerprint(request, action),
+                "status": "PENDING",
+            }
+            for i, action in enumerate(plan.actions)
+        ]
+        state["planning_mode"] = "manual"
     save_state(folder, state)
-    return await resume_job(workspace, job_id, planner)
+    return job_id
+
+
+async def start_job(workspace, request, planner):
+    return await resume_job(workspace, create_job(workspace, request), planner)
 
 
 async def _plan(planner, request, catalog):
@@ -325,8 +342,11 @@ async def resume_job(workspace, job_id, planner=None):
 
 
 def finish(folder, state, evidence, checkpoint):
-    checkpoint()
+    from srs_agent.data.etl_srs import sha256
+
     report = render_report(folder, state, evidence)
+    state["report_sha256"] = sha256(report)
+    checkpoint()
     return {
         "job_id": state["job_id"],
         "status": state["status"],

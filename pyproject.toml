@@ -22,7 +22,7 @@ dependencies = [
 dev = ["pytest>=8,<10", "ruff>=0.12,<1", "psutil>=7,<8"]
 
 [tool.setuptools.package-data]
-srs_agent = ["reporting/templates/*.html"]
+srs_agent = ["reporting/templates/*.html", "app/templates/*.html"]
 
 [project.scripts]
 srs-agent = "srs_agent.app.cli:main"

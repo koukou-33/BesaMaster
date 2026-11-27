@@ -349,6 +349,15 @@ def coupling_command(
         )
 
 
+@app.command("serve")
+def serve_command(workspace: Path | None = None, port: int = 8765):
+    """Start the loopback-only workbench for CSV import, analysis, reports and selections."""
+    from srs_agent.app.workbench import serve
+
+    with data_errors():
+        serve(open_workspace(workspace), port)
+
+
 @app.command("ask")
 def ask_command(
     question: Annotated[str, typer.Argument()],
