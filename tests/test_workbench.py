@@ -92,6 +92,10 @@ def test_manual_job_report_and_hash_check(service):
     assert review.status_code == 200
     assert client.get("/api/knowledge?query=synthetic").json()[0]["case_id"] == case_id
     assert len(client.get("/api/case-history", params={"case_id": case_id}).json()) == 2
+    handoff = client.post("/api/handoff", json={"job_id": job_id}, headers=headers)
+    assert handoff.status_code == 200
+    package = client.get("/content/handoff/" + handoff.json()["handoff_id"])
+    assert package.status_code == 200 and package.content.startswith(b"PK")
     (server.workspace.root / "jobs" / job_id / "report.html").write_text(
         "tampered", encoding="utf-8"
     )

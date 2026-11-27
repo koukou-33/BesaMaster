@@ -23,6 +23,7 @@ from srs_agent.data.etl_srs import sha256
 from srs_agent.data.workspace import Workspace, WorkspaceError
 from srs_agent.knowledge.store import CaseStore
 from srs_agent.llm.client import ModelClient
+from srs_agent.reporting.handoff import build_handoff
 from srs_agent.schemas import Run
 
 
@@ -207,6 +208,16 @@ class Handler(BaseHTTPRequestHandler):
                     self.server.workspace.root.as_uri() + "/artifacts/", "/content/artifact/"
                 )
                 return self.respond(document.encode(), content_type="text/html; charset=utf-8")
+            if url.path.startswith("/content/handoff/"):
+                handoff_id = url.path.removeprefix("/content/handoff/")
+                if not re.fullmatch(r"handoff_[0-9a-f]{32}", handoff_id):
+                    raise WorkspaceError("Invalid handoff ID")
+                folder = self.server.workspace._inside("handoffs/" + handoff_id)
+                info = json.loads((folder / "package.json").read_text(encoding="utf-8"))
+                archive = folder / "handoff.zip"
+                if sha256(archive) != info["archive_sha256"]:
+                    raise WorkspaceError("Handoff package changed")
+                return self.respond(archive.read_bytes(), content_type="application/zip")
             if url.path.startswith("/content/artifact/"):
                 name = url.path.removeprefix("/content/artifact/")
                 match = re.fullmatch(
@@ -307,6 +318,11 @@ class Handler(BaseHTTPRequestHandler):
                     ws, Selection.model_validate(self.body_json(32 * 1024 * 1024))
                 )
                 return self.respond({k: v for k, v in result.items() if k != "record_ids"})
+            if url.path == "/api/handoff":
+                payload = self.body_json()
+                if set(payload) - {"job_id", "note"}:
+                    raise WorkspaceError("Invalid handoff request")
+                return self.respond(build_handoff(ws, **payload))
             return self.respond({"error": "Not found"}, 404)
         except (ValueError, OSError, RuntimeError, KeyError, TypeError, IndexError):
             return self.respond(

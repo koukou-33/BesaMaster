@@ -160,6 +160,17 @@ python -m venv .venv
 
 检索严格按 `source_type` / `source_version` 过滤，排除证据或原始来源损坏的案例。自然语言任务最多引用三个已审核案例，固定引用版本，仅作为规划上下文，不作为当前数据的证明。模型工具表不包含草稿审核能力，不自动创建或批准业务规则。当前未接入向量检索，也不把经验文本自动变成可执行物理规则。
 
+## 源码排查交接与端到端评测
+
+```powershell
+.\.venv\Scripts\srs-agent.exe handoff --job-id <job_id> --note "需要源码侧核实的问题"
+.\.venv\Scripts\python.exe scripts/evaluate.py --output workspace_storage/eval-new
+```
+
+工作台也可从当前报告下载交接 ZIP。包内包含 scope、来源快照、未确认问题和逐项 SHA-256 绑定的 JSON 证据；不附带原始 CSV、完整绘图序列或凭据。未提供基带源码时明确标记 NOT_PROVIDED，不生成虚构文件/行号或根因。
+
+`tests/golden/cases.json` 有 26 个合成用例，经过持久化计划、真实本地工具子进程、证据核验和报告链路；覆盖三值/流控、缺测、极小非零、突变正反例、间隔、常量、重复时间、已知时滞、A/B 构成偏差及非法计划。评测不请求模型，已加入 Windows CI；输出目录需尚不存在。结果见 [评测基线](docs/evaluation-baseline.md)。真实业务验证仍需 [待确认资料](docs/pending-decisions.md)。
+
 ## 开发检查
 
 ```powershell

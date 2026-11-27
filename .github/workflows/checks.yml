@@ -14,3 +14,4 @@ jobs:
       - run: python -m ruff check src tests scripts
       - run: python -m ruff format --check src tests scripts
       - run: python -m pytest -q
+      - run: python scripts/evaluate.py --output workspace_storage/ci-golden

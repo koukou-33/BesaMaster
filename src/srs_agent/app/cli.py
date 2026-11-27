@@ -477,6 +477,17 @@ def knowledge_command(
         )
 
 
+@app.command("handoff")
+def handoff_command(
+    job_id: Annotated[str, typer.Option()], note: str = "", workspace: Path | None = None
+):
+    """Package verified facts for later code investigation; does not inspect or infer source code."""
+    from srs_agent.reporting.handoff import build_handoff
+
+    with data_errors():
+        emit(build_handoff(open_workspace(workspace), job_id, note))
+
+
 @app.command("model-check")
 def model_check():
     """Send one synthetic JSON probe to the configured model; no CSV data is sent."""

@@ -1,0 +1,172 @@
+{
+  "suite": "synthetic-golden.v1",
+  "case_count": 26,
+  "passed": 26,
+  "seconds": 27.86615889996756,
+  "python": "3.12.14",
+  "platform": "Windows-11-10.0.26200-SP0",
+  "model_calls": 0,
+  "cases": [
+    {
+      "id": "query_basic",
+      "passed": true,
+      "stop_status": "FACTS_READY",
+      "seconds": 1.1764160000020638
+    },
+    {
+      "id": "query_all_empty",
+      "passed": true,
+      "stop_status": "NEEDS_EXPERT",
+      "seconds": 1.0136057999916375
+    },
+    {
+      "id": "query_invalid_values",
+      "passed": true,
+      "stop_status": "FACTS_READY",
+      "seconds": 1.0325286000734195
+    },
+    {
+      "id": "query_tlv_last_nonempty",
+      "passed": true,
+      "stop_status": "FACTS_READY",
+      "seconds": 1.0500249000033364
+    },
+    {
+      "id": "nonzero_basic",
+      "passed": true,
+      "stop_status": "FACTS_READY",
+      "seconds": 1.0565852000145242
+    },
+    {
+      "id": "nonzero_missing",
+      "passed": true,
+      "stop_status": "NEEDS_EXPERT",
+      "seconds": 1.0431453000055626
+    },
+    {
+      "id": "nonzero_tiny_exact",
+      "passed": true,
+      "stop_status": "FACTS_READY",
+      "seconds": 1.0679300000192598
+    },
+    {
+      "id": "unlisted_field_plan",
+      "passed": true,
+      "stop_status": "REJECTED_AS_EXPECTED",
+      "seconds": 0.10951760003808886
+    },
+    {
+      "id": "empty_file_unknown",
+      "passed": true,
+      "stop_status": "NEEDS_EXPERT",
+      "seconds": 1.0346942999167368
+    },
+    {
+      "id": "nonzero_three_values",
+      "passed": true,
+      "stop_status": "FACTS_READY",
+      "seconds": 1.0652771000750363
+    },
+    {
+      "id": "all_flow_excluded",
+      "passed": true,
+      "stop_status": "NEEDS_EXPERT",
+      "seconds": 1.0548018000554293
+    },
+    {
+      "id": "step_boundary",
+      "passed": true,
+      "stop_status": "FACTS_READY",
+      "seconds": 1.0498016000492498
+    },
+    {
+      "id": "isolated_spike",
+      "passed": true,
+      "stop_status": "FACTS_READY",
+      "seconds": 1.0957401000196114
+    },
+    {
+      "id": "stable_negative_control",
+      "passed": true,
+      "stop_status": "FACTS_READY",
+      "seconds": 1.0370667999377474
+    },
+    {
+      "id": "gap_not_a_step",
+      "passed": true,
+      "stop_status": "NEEDS_EXPERT",
+      "seconds": 1.043139399960637
+    },
+    {
+      "id": "irregular_time_slope",
+      "passed": true,
+      "stop_status": "FACTS_READY",
+      "seconds": 1.1369840999832377
+    },
+    {
+      "id": "coupling_positive",
+      "passed": true,
+      "stop_status": "FACTS_READY",
+      "seconds": 1.1138252000091597
+    },
+    {
+      "id": "coupling_negative",
+      "passed": true,
+      "stop_status": "FACTS_READY",
+      "seconds": 1.1017225999385118
+    },
+    {
+      "id": "coupling_constant_unknown",
+      "passed": true,
+      "stop_status": "NEEDS_EXPERT",
+      "seconds": 1.13527339999564
+    },
+    {
+      "id": "duplicate_time_exclusion",
+      "passed": true,
+      "stop_status": "FACTS_READY",
+      "seconds": 1.1197553999954835
+    },
+    {
+      "id": "missing_pair_unknown",
+      "passed": true,
+      "stop_status": "NEEDS_EXPERT",
+      "seconds": 1.1094875999260694
+    },
+    {
+      "id": "ab_raw_shift",
+      "passed": true,
+      "stop_status": "FACTS_READY",
+      "seconds": 1.2200603999663144
+    },
+    {
+      "id": "ab_composition_bias",
+      "passed": true,
+      "stop_status": "FACTS_READY",
+      "seconds": 1.282251700060442
+    },
+    {
+      "id": "ab_missing_group_unknown",
+      "passed": true,
+      "stop_status": "NEEDS_EXPERT",
+      "seconds": 1.2853263999568298
+    },
+    {
+      "id": "empty_scope_unknown",
+      "passed": true,
+      "stop_status": "NEEDS_EXPERT",
+      "seconds": 1.190199499949813
+    },
+    {
+      "id": "known_lag",
+      "passed": true,
+      "stop_status": "FACTS_READY",
+      "seconds": 1.1928095000330359
+    }
+  ],
+  "limitations": [
+    "Synthetic correctness checks are not real baseband business validation",
+    "No causal or physical accuracy claim; unresolved domain rules remain pending",
+    "Model planning quality is tested separately; this suite pins deterministic plans"
+  ]
+}
