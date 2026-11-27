@@ -2,15 +2,22 @@
 
 import asyncio
 import json
+import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated
 
+import duckdb
+import pyarrow as pa
 import typer
 
 from srs_agent import __version__
-from srs_agent.config import Settings
+from srs_agent.config import Settings, WorkspaceSettings
 from srs_agent.data.inspect_csv import inspect_csv
+from srs_agent.data.query import explain_record, query_metric
+from srs_agent.data.workspace import Workspace
 from srs_agent.llm.client import ModelClient, ModelError
+from srs_agent.schemas import QueryScope, Run
 
 app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
 
@@ -25,19 +32,30 @@ def _version(value: bool):
 def cli(
     version: Annotated[bool, typer.Option("--version", callback=_version, is_eager=True)] = False,
 ):
-    """Inspect SRS inputs. ETL and Agent diagnosis are not implemented yet."""
+    """Inspect, ingest, query and trace SRS data. Agent diagnosis is not implemented yet."""
 
 
 @app.command("inspect")
 def inspect_command(
-    path: Annotated[Path, typer.Argument(exists=True, file_okay=True, dir_okay=False)],
+    path: Annotated[
+        Path | None, typer.Argument(exists=True, file_okay=True, dir_okay=False)
+    ] = None,
     encoding: str = "auto",
     scs_khz: int | None = None,
     json_output: Annotated[bool, typer.Option("--json")] = False,
     output: Annotated[Path | None, typer.Option(help="Save a full JSON column profile")] = None,
+    run: str | None = None,
+    workspace: Path | None = None,
 ):
     """Stream a CSV and report column selection, empty values and local time quality."""
-    try:
+    with data_errors():
+        if (path is None) == (run is None):
+            raise ValueError("Specify exactly one CSV path or --run")
+        if run is not None:
+            if output or json_output or encoding != "auto" or scs_khz is not None:
+                raise ValueError("CSV profile options cannot be used with --run")
+            emit(open_workspace(workspace).describe(run))
+            return
         if output and output.resolve() == path.resolve():
             raise ValueError("Output must not overwrite the source CSV")
         profile = inspect_csv(path, encoding, scs_khz)
@@ -51,9 +69,88 @@ def inspect_command(
             typer.echo(
                 json.dumps(profile.model_dump(exclude={"columns"}), ensure_ascii=False, indent=2)
             )
-    except (ValueError, OSError) as exc:
-        typer.echo(f"Inspection failed: {exc}", err=True)
+
+
+@contextmanager
+def data_errors():
+    try:
+        yield
+    except (ValueError, OSError, sqlite3.Error, duckdb.Error, pa.ArrowException) as exc:
+        typer.echo(f"Data operation failed: {exc}", err=True)
         raise typer.Exit(1) from None
+
+
+def open_workspace(path: Path | None) -> Workspace:
+    return Workspace(path if path is not None else WorkspaceSettings().srs_workspace_dir)
+
+
+def emit(result: dict):
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
+
+
+@app.command("ingest")
+def ingest_command(
+    path: Annotated[Path, typer.Argument(exists=True, file_okay=True, dir_okay=False)],
+    run: Annotated[str, typer.Option()],
+    experiment: Annotated[str, typer.Option()],
+    arm: str = "SINGLE",
+    repetition: int = 1,
+    encoding: str = "auto",
+    scs_khz: int | None = None,
+    workspace: Path | None = None,
+):
+    """Archive a CSV and publish its Parquet data to a run atomically."""
+    with data_errors():
+        result = open_workspace(workspace).ingest(
+            path,
+            Run(run_id=run, experiment_id=experiment, arm=arm, repetition=repetition),
+            encoding,
+            scs_khz,
+        )
+        emit(result.model_dump())
+
+
+@app.command("query")
+def query_command(
+    run: Annotated[str, typer.Option()],
+    metric: Annotated[str, typer.Option()],
+    cell: str | None = None,
+    file_id: str | None = None,
+    domain_id: str | None = None,
+    start_slot: int | None = None,
+    end_slot: int | None = None,
+    limit: int = 6,
+    workspace: Path | None = None,
+):
+    """Summarize finite raw numeric values and save an immutable evidence artifact."""
+    with data_errors():
+        emit(
+            query_metric(
+                open_workspace(workspace),
+                QueryScope(
+                    run_id=run,
+                    metric=metric,
+                    cell=cell,
+                    file_id=file_id,
+                    domain_id=domain_id,
+                    start_slot=start_slot,
+                    end_slot=end_slot,
+                ),
+                limit,
+            )
+        )
+
+
+@app.command("explain")
+def explain_command(
+    run: Annotated[str, typer.Option()],
+    record_id: Annotated[str, typer.Option()],
+    include_empty: bool = False,
+    workspace: Path | None = None,
+):
+    """Return archived original cell values, coordinates and block audit for one record."""
+    with data_errors():
+        emit(explain_record(open_workspace(workspace), run, record_id, include_empty))
 
 
 @app.command("model-check")

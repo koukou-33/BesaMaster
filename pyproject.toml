@@ -9,6 +9,8 @@ description = "Local 5G NR SRS diagnostic tooling"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+  "duckdb==1.4.1",
+  "pyarrow==21.0.0",
   "pydantic-settings>=2.10,<3",
   "typer>=0.16,<1",
   "httpx==0.28.1",
