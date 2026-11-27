@@ -1,6 +1,5 @@
 """Parameterized raw-value summaries and source-record drilldown."""
 
-import csv
 import math
 import re
 
@@ -12,9 +11,8 @@ from srs_agent.schemas import QueryScope
 FLOW_POLICY = "tlv_trim_last_nonempty.v1"
 
 
-def query_metric(workspace: Workspace, scope: QueryScope, limit: int = 6) -> dict:
-    if not 1 <= limit <= 50:
-        raise WorkspaceError("Sample limit must be in 1..50")
+def prepare_metric_query(workspace: Workspace, scope: QueryScope):
+    """Return the same scoped rows and TLV eligibility to statistics and charts."""
     if (scope.start_slot is not None or scope.end_slot is not None) and not scope.domain_id:
         raise WorkspaceError("Slot filters require a domain ID; local cycles cannot be mixed")
     if (
@@ -38,7 +36,7 @@ def query_metric(workspace: Workspace, scope: QueryScope, limit: int = 6) -> dic
             else "CAST(NULL AS VARCHAR)"
         )
         selects.append(
-            f"SELECT d._record_id, d._row_id, d._cell, d._domain, d._slot, d._time_status, "
+            f"SELECT d._record_id, d._row_id, d._cell, d._crnti, d._domain, d._slot, d._time_status, "
             f"? AS file_id, ? AS field_status, {expression} AS raw_value, "
             "b.empty_count > 0 AS flow_affected, "
             "(b.empty_count > 0 AND (b.last_nonempty_row IS NULL "
@@ -66,6 +64,7 @@ def query_metric(workspace: Workspace, scope: QueryScope, limit: int = 6) -> dic
     conditions = []
     for column, value, operator in [
         ("_cell", scope.cell, "="),
+        ("_crnti", scope.crnti, "="),
         ("_domain", scope.domain_id, "="),
         ("_slot", scope.start_slot, ">="),
         ("_slot", scope.end_slot, "<"),
@@ -78,6 +77,13 @@ def query_metric(workspace: Workspace, scope: QueryScope, limit: int = 6) -> dic
         "WITH combined AS (" + " UNION ALL ".join(selects) + "), scoped AS ("
         "SELECT *, TRY_CAST(raw_value AS DOUBLE) AS number FROM combined WHERE " + where + ") "
     )
+    return base, parameters, provenance
+
+
+def query_metric(workspace: Workspace, scope: QueryScope, limit: int = 6) -> dict:
+    if not 1 <= limit <= 50:
+        raise WorkspaceError("Sample limit must be in 1..50")
+    base, parameters, provenance = prepare_metric_query(workspace, scope)
     aggregate = """
     SELECT count(*) AS observed_count,
       count(*) FILTER (WHERE flow_affected) AS flow_affected_count,
@@ -146,7 +152,7 @@ def explain_record(workspace: Workspace, run_id: str, record_id: str, include_em
     row_id = int(row_text)
     if row_id > manifest.profile.record_count:
         raise WorkspaceError("Record does not exist in source")
-    with duckdb.connect() as connection:
+    with duckdb.connect(config={"memory_limit": "256MB", "threads": "2"}) as connection:
         cursor = connection.execute(
             "SELECT d._row_id AS file_row_id, d._text_start AS text_line_start, "
             "d._text_end AS text_line_end, d._cell AS cell, d._crnti AS crnti, d._domain AS domain_id, "
@@ -160,14 +166,12 @@ def explain_record(workspace: Workspace, run_id: str, record_id: str, include_em
         if record is None:
             raise WorkspaceError("Record missing from stored table")
         coordinates = dict(zip([c[0] for c in cursor.description], record, strict=True))
-    with (folder / "raw.csv").open(encoding=manifest.profile.encoding, newline="") as stream:
-        reader = csv.reader(stream, strict=True)
-        next(reader)
-        for index, raw in enumerate(reader, 1):
-            if index == row_id:
-                break
-        else:
-            raise WorkspaceError("Record missing from archived CSV")
+    raw = workspace.raw_lookup.read(
+        folder / "raw.csv",
+        manifest.profile.encoding,
+        manifest.profile.source_sha256,
+        coordinates["text_line_start"],
+    )
     raw_cells = [
         {
             "position": c.position,

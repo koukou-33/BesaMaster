@@ -1,0 +1,237 @@
+{
+  "environment": {
+    "platform": "Windows-11-10.0.26200-SP0",
+    "cpu": "AMD64 Family 25 Model 80 Stepping 0, AuthenticAMD",
+    "logical_cpus": 16,
+    "physical_cpus": 8,
+    "ram_bytes": 17024741376,
+    "python": "3.12.14 (main, Aug 25 2026, 14:01:42) [MSC v.1944 64 bit (AMD64)]",
+    "memory_measurement": "process-tree RSS sampled every 50 ms; not instantaneous peak",
+    "cache": "OS cache not flushed; synthetic fixtures freshly written; lookups in one process"
+  },
+  "fixtures": {
+    "wide": {
+      "bytes": 200004154,
+      "rows": 41386,
+      "columns": 4186
+    },
+    "points": {
+      "bytes": 2873173,
+      "rows": 100000,
+      "columns": 7
+    }
+  },
+  "wide": {
+    "run": {
+      "run_id": "wide",
+      "experiment_id": "synthetic",
+      "arm": "SINGLE",
+      "repetition": 1
+    },
+    "file_id": "71a51b9c793cb2e002d05260da1a736ffc18bf5ffd79acbd0b297d866dbf2dd1",
+    "record_count": 41386,
+    "reused_source": false,
+    "reused_mount": false,
+    "source_sha256": "3d3053595a11b3bd6995f4078d2e634aff4d686ef384868949ff622c815ddb85",
+    "operation_seconds": 40.18204460002016,
+    "process_wall_seconds": 41.36018389998935,
+    "sampled_peak_rss_bytes": 395354112
+  },
+  "points": {
+    "run": {
+      "run_id": "points",
+      "experiment_id": "synthetic",
+      "arm": "SINGLE",
+      "repetition": 1
+    },
+    "file_id": "a726311909a1e3ee13d501845aa1a4e4a7d84c6b1523680024344a39fa74bd9f",
+    "record_count": 100000,
+    "reused_source": false,
+    "reused_mount": false,
+    "source_sha256": "b525c29779084a8ae77e50a429feec614a934543914827e5554a858b2cfce9d5",
+    "operation_seconds": 1.827577400021255,
+    "process_wall_seconds": 3.0347416000440717,
+    "sampled_peak_rss_bytes": 197664768
+  },
+  "chart": {
+    "artifact_id": "art_0fabd1b33d54448688cfa2e6a11edea5",
+    "point_count": 100000,
+    "counts": {
+      "observed_count": 100000,
+      "excluded_flow": 0,
+      "excluded_metric": 0,
+      "excluded_time": 0,
+      "point_count": 100000,
+      "flow_affected_count": 0
+    },
+    "html_bytes": 7718967,
+    "operation_seconds": 2.4604367000283673,
+    "process_wall_seconds": 3.6534056999953464,
+    "sampled_peak_rss_bytes": 243884032
+  },
+  "lookup": {
+    "wide": {
+      "first_call_ms": 207.33659993857145,
+      "warm_calls": 20,
+      "warm_median_ms": 193.82700003916398,
+      "warm_p95_ms": 340.70079994853586,
+      "samples_ms": [
+        207.33659993857145,
+        349.2682999931276,
+        340.70079994853586,
+        192.43459997233003,
+        190.4855000320822,
+        243.20739996619523,
+        191.1487999605015,
+        193.23730003088713,
+        195.26110007427633,
+        194.41670004744083,
+        191.57250004354864,
+        197.80330010689795,
+        200.39330003783107,
+        206.7115999525413,
+        185.65150001086295,
+        194.5725999539718,
+        200.96549997106194,
+        190.64110005274415,
+        184.33900002855808,
+        185.49379997421056,
+        186.00740004330873
+      ],
+      "fresh_cli_last_record_ms": 1889.9282000493258
+    },
+    "points": {
+      "first_call_ms": 59.18149999342859,
+      "warm_calls": 20,
+      "warm_median_ms": 53.55199996847659,
+      "warm_p95_ms": 65.99480006843805,
+      "samples_ms": [
+        59.18149999342859,
+        65.99480006843805,
+        72.81249994412065,
+        60.08359999395907,
+        53.96109994035214,
+        58.90720000024885,
+        54.76710002403706,
+        52.17869998887181,
+        55.60780002269894,
+        53.142899996601045,
+        56.8830999545753,
+        58.11260000336915,
+        52.49349994119257,
+        54.89520006813109,
+        51.514800055883825,
+        50.73899996932596,
+        50.08750001434237,
+        50.56260002311319,
+        51.47080007009208,
+        51.834599929861724,
+        52.488000015728176
+      ],
+      "fresh_cli_last_record_ms": 1550.4823999945074
+    },
+    "operation_seconds": 9.208867500070482
+  },
+  "lookup_before": {
+    "wide": {
+      "first_call_ms": 215.52069997414947,
+      "warm_calls": 20,
+      "warm_median_ms": 2259.8800000268966,
+      "warm_p95_ms": 3930.202899966389,
+      "samples_ms": [
+        215.52069997414947,
+        1485.3732000337914,
+        3166.759100044146,
+        813.7890000361949,
+        2222.4652000004426,
+        3930.202899966389,
+        1322.8544999146834,
+        2955.926000024192,
+        396.6701999306679,
+        2297.2948000533506,
+        3678.8786000106484,
+        1011.7891000118107,
+        2973.32979994826,
+        4192.29189993348,
+        1565.2593000559136,
+        3160.7051000464708,
+        623.9308000076562,
+        2193.6389999464154,
+        3773.7423999933526,
+        1195.092900074087,
+        2802.518699900247
+      ]
+    },
+    "points": {
+      "first_call_ms": 79.28229996468872,
+      "warm_calls": 20,
+      "warm_median_ms": 103.50585007108748,
+      "warm_p95_ms": 131.7194999428466,
+      "samples_ms": [
+        79.28229996468872,
+        97.64289995655417,
+        115.22559996228665,
+        84.18370003346354,
+        103.95640006754547,
+        129.00409998837858,
+        90.17889993265271,
+        114.92289998568594,
+        76.4941000379622,
+        101.58440005034208,
+        122.7781999623403,
+        89.29639996495098,
+        110.7520000077784,
+        138.66669998969883,
+        103.05530007462949,
+        131.7194999428466,
+        84.48640001006424,
+        101.37990000657737,
+        122.71300004795194,
+        88.06909993290901,
+        125.29799994081259
+      ]
+    },
+    "operation_seconds": 48.37597789999563
+  },
+  "browser": {
+    "sample": {
+      "browser": "158.0.4370.45",
+      "offline": true,
+      "render_ms": 278,
+      "selected_points": 48,
+      "windows": 1,
+      "selection_after_mouseup_ms": 108,
+      "page_errors": [],
+      "network_requests": [],
+      "mobile_overflow": false
+    },
+    "large": {
+      "browser": "158.0.4370.45",
+      "offline": true,
+      "render_ms": 297,
+      "selected_points": 100000,
+      "windows": 5,
+      "selection_after_mouseup_ms": 296,
+      "page_errors": [],
+      "network_requests": [],
+      "mobile_overflow": false
+    },
+    "empty": {
+      "browser": "158.0.4370.45",
+      "offline": true,
+      "render_ms": 83,
+      "selected_points": 0,
+      "windows": 0,
+      "selection_after_mouseup_ms": null,
+      "page_errors": [],
+      "network_requests": [],
+      "mobile_overflow": false
+    }
+  },
+  "measurement_date": "2026-11-27",
+  "notes": [
+    "Import/generation measurements precede toolbar refinements.",
+    "Lookup before and after use 21 representative rows; OS cache was not flushed.",
+    "Browser render duration excludes script parsing and file loading."
+  ]
+}

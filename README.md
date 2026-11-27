@@ -2,7 +2,7 @@
 
 面向 Windows 的 5G NR SRS 基带诊断工具，计划支持本地 CSV 分析、证据溯源及内部模型 API。
 
-已实现输入预检、模型连接和基础数据闭环：CSV 归档与 Parquet/SQLite 持久化、重复表头首列选择、全空列裁剪、TLV 流控裁剪、按小区查询原始值统计、原始行回查。图表、完整场景分析及 Agent 尚未实现。
+已实现输入预检、模型连接和基础数据闭环：CSV 归档与 Parquet/SQLite 持久化、重复表头首列选择、全空列裁剪、TLV 流控裁剪、按小区/UE 查询原始值统计、原始行回查，以及支持点击和框选的独立离线图表。完整场景分析及 Agent 尚未实现。
 
 ## 设计资料
 
@@ -10,6 +10,7 @@
 - [设计评审与待确认事项](docs/design-review-v4.3.md)
 - [样例接入记录与已确认口径](docs/sample-intake.md)
 - [开发计划与里程碑](docs/development-plan.md)
+- [规模与离线交互实测](docs/performance-baseline.md)
 
 设计文档已同步默认流控、30 kHz、重复列取首列及 TLV 裁剪边界。其余评审事项按开发阶段处理。
 
@@ -25,7 +26,7 @@ python -m venv .venv
 .\.venv\Scripts\srs-agent.exe --version
 ```
 
-`requirements.lock` 固定本批实际解析的运行、开发及构建依赖；支持环境为 Python 3.12 / Windows。数据层使用 DuckDB、PyArrow 和标准库 SQLite，后续再引入 Plotly 和 LangGraph。
+`requirements.lock` 固定本批实际解析的运行、开发及构建依赖；支持环境为 Python 3.12 / Windows。数据层使用 DuckDB、PyArrow 和标准库 SQLite，图表使用 Plotly；Agent 依赖后续引入。
 
 ## CSV 预检
 
@@ -50,13 +51,29 @@ python -m venv .venv
 工作区默认 `workspace_storage`，可通过 `.env` 中的 `SRS_WORKSPACE_DIR` 或命令的 `--workspace` 指定。离线数据命令不校验模型配置，也不请求模型。
 
 - `ingest`：原始 CSV 按字节归档；仅首列业务字段进入 Parquet，非核心全空列裁剪但留痕。支持 `--arm A/B/SINGLE/BATCH` 和 `--repetition`。相同内容和解析配置在同一 run 重复导入不增加记录；可挂载到其他 run，同一 run 的实验属性不得静默更改。
-- `query`：返回原始值的有限数值计数、最小值、最大值、算术均值，以及空值、缺列、解析失败、非有限值和流控排除计数。单位未确认，暂不换算线性功率或判断物理异常。`--file-id` 可缩小来源，`--limit 1..50` 控制溯源样本数量。
+- `query`：返回原始值的有限数值计数、最小值、最大值、算术均值，以及空值、缺列、解析失败、非有限值和流控排除计数。单位未确认，暂不换算线性功率或判断物理异常。`--file-id` 可缩小来源，`--crnti` 筛选 UE，`--limit 1..50` 控制溯源样本数量。
 - `explain`：以 `file_id:逻辑记录号` 回查归档原始行，展示原始列序号、同名列选择、文本行起止及流控块边界；`--include-empty` 同时返回空字段。逻辑记录号从 1 开始且不含表头；带引号的多行字段有独立文本行坐标。
 - 时间暂为每文件/小区的局部周期坐标；负增量另起 domain 并标记 ambiguous，不自动展开回卷。时间筛选需指定 `--domain-id`，再使用 `--start-slot` / `--end-slot`，采用左闭右开区间。不同文件的重叠事件尚不自动去重。
 
 **TLV 流控规则**：同一文件内连续相同 `uwTtiCnt1` 为一个块。块内出现空 CRNTI 时，最后一条非空 CRNTI 记录及之后的记录均排除；空 CRNTI 行本身也不进入统计。全空块全部排除，无空值块不裁剪。被排除行仍保存在归档和审计表中。受影响块中的已保留样本可做描述性统计，但覆盖标记仍为 partial，不据此输出精确总体比例。
 
-工作区包含 `catalog.sqlite3`、`assets/`（原始 CSV、数据/块审计 Parquet、哈希清单）、`artifacts/`（查询结果与参数、规则版本、证据绑定）和 `staging/`。SQLite 事务提交前的文件不对查询可见；失败重试不会把未登记资产加入结果。失败留下的 staging/未登记资产暂保留，自动垃圾回收后续实现。查询会核验资产哈希，原始行回查仍需扫描归档 CSV；尚未达到或承诺大文件 <100ms，200 MB 规模基准留待 M2。
+工作区包含 `catalog.sqlite3`、`assets/`（原始 CSV、数据/块审计 Parquet、哈希清单）、`artifacts/`（查询结果与参数、规则版本、证据绑定）和 `staging/`。SQLite 事务提交前的文件不对查询可见；失败重试不会把未登记资产加入结果。失败留下的 staging/未登记资产暂保留，自动垃圾回收后续实现。查询和回查每次均核验完整资产哈希；同一 Workspace 对象按需维护最多 4 个文件的稀疏文本位置索引，减少重复 CSV 扫描。新 CLI 进程需重新建立索引。200 MB 文件实测回查 P95 约 341 ms，尚未达到 <100ms。
+
+## 离线图表
+
+```powershell
+.\.venv\Scripts\srs-agent.exe chart --run sample-01 --cell 2 --metric usrRsrp
+.\.venv\Scripts\srs-agent.exe chart --run sample-01 --cell 2 --crnti 57086 --metric usrRsrp
+```
+
+打开返回的 `html_path` 即可离线查看，全部脚本内联，不调用模型或 CDN。图表命令与 query 共用 `--file-id`、`--domain-id`、`--start-slot`、`--end-slot` 范围和 TLV 过滤。
+
+- 点击点显示原始文件、逻辑记录号、小区、UE 和数值，可复制 `explain` 命令；需激活虚拟环境，或将复制命令中的 `srs-agent` 替换为 `.\.venv\Scripts\srs-agent.exe`。
+- 框选后可下载精确记录 ID 的 JSON，或复制按实体拆分的左闭右开时间窗查询。时间窗会包含区间内未被框选的其他数值，不能替代精确记录集合。
+- 每份产物含 `chart.html`、完整已绘制序列 `series.parquet` 和带输入/输出哈希的 `manifest.json`。原始全部数据仍在 assets 中；manifest 分开记录流控、非数值、无效时间的未绘制数量。
+- 仅同文件/domain/小区/UE、源记录相邻且间隔不超过 `--max-gap-slots`（默认 1）时连线；流控影响和无效点处断线。不对齐不同 domain，不做降采样。超过 `--max-points`（默认及上限 500000）时要求缩小范围；当前实测规模为 100000 点。
+
+`srs-selection.v1` JSON 含 `artifact_id`、`run_id`、`metric`、`mode: record_set`、`record_ids` 和 `windows`。当前支持导出供审计；应用内自动接收选区留到工作台阶段。
 
 ## 模型配置
 
@@ -73,8 +90,8 @@ python -m venv .venv
 ## 开发检查
 
 ```powershell
-.\.venv\Scripts\python.exe -m ruff check src tests
-.\.venv\Scripts\python.exe -m ruff format --check src tests
+.\.venv\Scripts\python.exe -m ruff check src tests scripts
+.\.venv\Scripts\python.exe -m ruff format --check src tests scripts
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
@@ -90,4 +107,4 @@ Windows CI 使用锁文件安装并执行相同检查。模型单测全部使用
 
 ## 首个可验收里程碑
 
-已跑通：导入当前授权样例 → 保存原始坐标与质量信息 → 按小区查询原始指标 → 回查原始记录。TLV 裁剪规则已确认并完成边界测试。精确跨周期时间展开、独立覆盖窗、段级口径和字段单位仍待后续完善；完整阶段与验收标准见开发计划。
+已跑通：导入当前授权样例 → 保存原始坐标与质量信息 → 按小区/UE 查询和绘图 → 点击/框选定位 → 回查原始记录。TLV 裁剪规则已确认并完成边界测试；200 MB 导入和 10 万点离线交互已实测。精确跨周期时间展开、独立覆盖窗、段级口径和字段单位仍待后续完善；完整阶段与验收标准见开发计划。

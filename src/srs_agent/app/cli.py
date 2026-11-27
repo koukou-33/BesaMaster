@@ -115,6 +115,7 @@ def query_command(
     run: Annotated[str, typer.Option()],
     metric: Annotated[str, typer.Option()],
     cell: str | None = None,
+    crnti: str | None = None,
     file_id: str | None = None,
     domain_id: str | None = None,
     start_slot: int | None = None,
@@ -131,6 +132,7 @@ def query_command(
                     run_id=run,
                     metric=metric,
                     cell=cell,
+                    crnti=crnti,
                     file_id=file_id,
                     domain_id=domain_id,
                     start_slot=start_slot,
@@ -151,6 +153,43 @@ def explain_command(
     """Return archived original cell values, coordinates and block audit for one record."""
     with data_errors():
         emit(explain_record(open_workspace(workspace), run, record_id, include_empty))
+
+
+@app.command("chart")
+def chart_command(
+    run: Annotated[str, typer.Option()],
+    metric: Annotated[str, typer.Option()],
+    cell: str | None = None,
+    crnti: str | None = None,
+    file_id: str | None = None,
+    domain_id: str | None = None,
+    start_slot: int | None = None,
+    end_slot: int | None = None,
+    max_gap_slots: int = 1,
+    max_points: int = 500000,
+    workspace: Path | None = None,
+):
+    """Export an offline WebGL chart, full plotted series and provenance manifest."""
+    from srs_agent.reporting.chart_html import build_chart
+
+    with data_errors():
+        emit(
+            build_chart(
+                open_workspace(workspace),
+                QueryScope(
+                    run_id=run,
+                    metric=metric,
+                    cell=cell,
+                    crnti=crnti,
+                    file_id=file_id,
+                    domain_id=domain_id,
+                    start_slot=start_slot,
+                    end_slot=end_slot,
+                ),
+                max_gap_slots,
+                max_points,
+            )
+        )
 
 
 @app.command("model-check")

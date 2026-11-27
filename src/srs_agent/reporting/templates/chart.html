@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BesaMaster · SRS 指标图表</title>
+<style>
+:root{font-family:Segoe UI,Microsoft YaHei,sans-serif;color:#17324b;background:#f3f6fa;font-size:14px}*{box-sizing:border-box}body{margin:0}main{max-width:1360px;margin:auto;padding:28px}header{display:flex;justify-content:space-between;align-items:center;gap:20px}h1{font-size:25px;margin:6px 0}h2{font-size:17px;margin:0 0 12px}.eyebrow{font-size:12px;letter-spacing:2px;color:#58718a}.muted{color:#597085;line-height:1.7}.badge{border:1px solid #bdd2df;background:#e8f2f7;border-radius:20px;padding:6px 14px;white-space:nowrap}.metrics{display:flex;flex-wrap:wrap;gap:20px;margin:18px 0}.metrics span{background:white;padding:10px 16px;border:1px solid #d9e2eb;border-radius:8px}.panel{background:white;border:1px solid #d9e2eb;border-radius:12px;padding:20px;margin-bottom:16px}#chart{height:540px}.toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center}button{border:1px solid #bdcdda;border-radius:7px;background:white;color:#244660;padding:8px 14px;cursor:pointer}button:hover{background:#eaf2f8}button.primary{background:#14557b;color:white;border-color:#14557b}button:disabled{opacity:.45;cursor:default}.panels{display:grid;grid-template-columns:1fr 1fr;gap:16px}pre{font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f7fa;padding:12px;border-radius:8px;min-height:60px;margin:12px 0}#point-info,#selection-info{line-height:1.8;overflow-wrap:anywhere}footer{font-size:12px;color:#657b90}#status{margin-left:auto;color:#58718a;font-size:12px}#empty{padding:12px;color:#8b5211;display:none}@media(max-width:800px){main{padding:16px}.panels{grid-template-columns:1fr}header{align-items:flex-start}#chart{height:420px}}
+</style></head><body><main>
+<header><div><div class="eyebrow">BESAMASTER / SRS</div><h1 id="title">指标时序</h1><div id="subtitle" class="muted"></div></div><div class="badge">离线交互图表</div></header>
+<div class="metrics"><span id="point-count"></span><span id="excluded-count"></span><span id="coverage"></span></div>
+<section class="panel"><div class="toolbar"><button id="zoom" class="primary">缩放</button><button id="box">框选</button><button id="reset">重置视图</button><span id="status">正在加载…</span></div><div id="empty">当前范围没有可绘制的有效数值；请检查缺测、流控和时间质量。</div><div id="chart"></div><div id="axis-note" class="muted"></div></section>
+<div class="panels"><section class="panel"><h2>单点溯源</h2><div id="point-info" class="muted">点击任意点，查看源文件和原始记录。</div><pre id="point-command">尚未选择数据点</pre><button id="copy-point" disabled>复制回查命令</button></section>
+<section class="panel"><h2>框选下钻</h2><div id="selection-info" class="muted">切换“框选”后拖动选择。精确记录集合与时间窗分别提供。</div><pre id="selection-command">尚未框选</pre><div class="toolbar"><button id="copy-window" disabled>复制时间窗查询</button><button id="download-selection" disabled>下载精确记录 JSON</button></div><p class="muted">时间窗查询会包含同一实体、区间内未被框选的其他数值；JSON 保留实际选中的记录 ID。</p></section></div>
+<footer id="provenance"></footer>
+</main><script>@@PLOTLY@@</script><script type="application/json" id="chart-data">@@DATA@@</script>
+<script>
+"use strict";
+const payload=JSON.parse(document.getElementById('chart-data').textContent);
+const manifest=payload.manifest, scope=manifest.scope, counts=manifest.counts;
+const byId=id=>document.getElementById(id), text=(id,value)=>{byId(id).textContent=value;};
+const quote=value=>"'"+String(value).replace(/'/g,"''")+"'";
+const originArgs=' --workspace '+quote(payload.workspace)+' --run '+quote(scope.run_id);
+text('title',scope.metric+' · 指标时序');text('subtitle','轮次 '+scope.run_id+' · 原始值（单位未确认）');
+text('point-count','全量显示 '+counts.point_count.toLocaleString()+' 点');
+text('excluded-count','未绘制 '+(counts.observed_count-counts.point_count).toLocaleString()+' 条 · 未降采样');
+text('coverage','流控覆盖 '+manifest.coverage_status);
+text('axis-note','横轴为局部 slot，不代表跨段绝对时间。仅同实体相邻原始记录、间隔 ≤ '+manifest.max_gap_slots+' slot 时连线；无效点与流控影响处断线。');
+text('provenance','证据 '+manifest.artifact_id+' · '+manifest.trace_count+' 个实体时序 · 在拥有原工作区的电脑执行回查命令。');
+if(!counts.point_count)byId('empty').style.display='block';
+let pointCommand='',selection=null,windowCommands='';
+async function copy(value){try{if(navigator.clipboard){await navigator.clipboard.writeText(value);}else{throw Error();}text('status','命令已复制');}catch{const area=document.createElement('textarea');area.value=value;document.body.append(area);area.select();const ok=document.execCommand('copy');area.remove();text('status',ok?'命令已复制':'请手动选择并复制命令');}}
+byId('copy-point').onclick=()=>copy(pointCommand);byId('copy-window').onclick=()=>copy(windowCommands);
+function decode(point){const pointer=point.customdata;if(!pointer)return null;const source=manifest.sources[pointer[0]],meta=point.data.meta;return {record_id:source.file_id+':'+pointer[1],file_id:source.file_id,file_row_id:pointer[1],source_name:source.original_name,domain_id:meta.domain_id,cell:meta.cell,crnti:meta.crnti,local_slot:pointer[2],value:point.y};}
+function onClick(event){const point=event.points.map(decode).find(Boolean);if(!point)return;text('point-info',point.source_name+' · 逻辑记录 '+point.file_row_id+' · 小区 '+point.cell+' · UE '+point.crnti+' · slot '+point.local_slot+' · 值 '+point.value);pointCommand='srs-agent explain'+originArgs+' --record-id '+quote(point.record_id);text('point-command',pointCommand);byId('copy-point').disabled=false;}
+function onSelection(event){const points=event?.points?.map(decode).filter(Boolean)||[];const unique=new Map(points.map(p=>[p.record_id,p]));const groups=new Map();for(const point of unique.values()){const key=JSON.stringify([point.file_id,point.domain_id,point.cell,point.crnti]);if(!groups.has(key))groups.set(key,{file_id:point.file_id,domain_id:point.domain_id,cell:point.cell,crnti:point.crnti,start_slot:point.local_slot,end_slot:point.local_slot+1});const group=groups.get(key);group.start_slot=Math.min(group.start_slot,point.local_slot);group.end_slot=Math.max(group.end_slot,point.local_slot+1);}
+selection={schema_version:'srs-selection.v1',artifact_id:manifest.artifact_id,run_id:scope.run_id,metric:scope.metric,mode:'record_set',record_ids:[...unique.keys()],windows:[...groups.values()]};
+windowCommands=selection.windows.map(g=>'srs-agent query'+originArgs+' --metric '+quote(scope.metric)+' --file-id '+quote(g.file_id)+' --domain-id '+quote(g.domain_id)+' --cell '+quote(g.cell)+' --crnti '+quote(g.crnti)+' --start-slot '+g.start_slot+' --end-slot '+g.end_slot).join('\n');
+text('selection-info',unique.size?'已选择 '+unique.size+' 条精确记录，分属 '+groups.size+' 个实体时间窗。':'当前未选择记录。');text('selection-command',windowCommands||'尚未框选');byId('copy-window').disabled=!unique.size;byId('download-selection').disabled=!unique.size;}
+byId('download-selection').onclick=()=>{const blob=new Blob([JSON.stringify(selection,null,2)],{type:'application/json'});const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=manifest.artifact_id+'-selection.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
+const plot=byId('chart'),started=performance.now();
+Plotly.newPlot(plot,payload.traces,{margin:{l:65,r:25,t:24,b:55},paper_bgcolor:'#fff',plot_bgcolor:'#fff',font:{family:'Segoe UI,Microsoft YaHei,sans-serif',color:'#244660'},xaxis:{title:{text:'局部 slot（30 kHz）'},gridcolor:'#edf1f5',zeroline:false},yaxis:{title:{text:'原始数值'},gridcolor:'#edf1f5',zeroline:false},hovermode:'closest',dragmode:'zoom',legend:{orientation:'h',y:-.18},showlegend:manifest.trace_count<=12},{responsive:true,scrollZoom:true,displaylogo:false,modeBarButtonsToRemove:['sendDataToCloud']}).then(()=>{plot.on('plotly_click',onClick);plot.on('plotly_selected',onSelection);plot.on('plotly_deselect',()=>onSelection(null));const ms=Math.round(performance.now()-started);text('status','已就绪 · 首次绘制 '+ms+' ms');plot.dataset.ready='true';plot.dataset.renderMs=String(ms);}).catch(()=>{text('status','图表加载失败，请检查浏览器 WebGL 支持');});
+function setMode(mode){Plotly.relayout(plot,{dragmode:mode});byId('zoom').classList.toggle('primary',mode==='zoom');byId('box').classList.toggle('primary',mode==='select');}
+byId('zoom').onclick=()=>setMode('zoom');byId('box').onclick=()=>setMode('select');byId('reset').onclick=()=>{Plotly.restyle(plot,{selectedpoints:null});Plotly.relayout(plot,{'xaxis.autorange':true,'yaxis.autorange':true,selections:[]});onSelection(null);};
+</script></body></html>

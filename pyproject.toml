@@ -11,6 +11,7 @@ requires-python = ">=3.12"
 dependencies = [
   "duckdb==1.4.1",
   "pyarrow==21.0.0",
+  "plotly==6.3.1",
   "pydantic-settings>=2.10,<3",
   "typer>=0.16,<1",
   "httpx==0.28.1",
@@ -18,7 +19,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8,<10", "ruff>=0.12,<1"]
+dev = ["pytest>=8,<10", "ruff>=0.12,<1", "psutil>=7,<8"]
+
+[tool.setuptools.package-data]
+srs_agent = ["reporting/templates/*.html"]
 
 [project.scripts]
 srs-agent = "srs_agent.app.cli:main"

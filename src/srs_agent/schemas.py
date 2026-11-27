@@ -83,6 +83,7 @@ class QueryScope(Contract):
     run_id: str
     metric: str = Field(min_length=1)
     cell: str | None = None
+    crnti: str | None = None
     file_id: str | None = None
     domain_id: str | None = None
     start_slot: int | None = Field(default=None, ge=0)

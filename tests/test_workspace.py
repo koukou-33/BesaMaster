@@ -296,7 +296,10 @@ def test_scope_conflict_and_corruption_are_detected(tmp_path):
     with pytest.raises(WorkspaceError, match="Unknown run"):
         explain_record(workspace, "unknown", f"{ingested.file_id}:1")
     folder = workspace.sources("r1")[0][1]
+    explain_record(workspace, "r1", f"{ingested.file_id}:1")
     (folder / "raw.csv").write_text("corrupt", encoding="utf-8")
+    with pytest.raises(WorkspaceError, match="integrity"):
+        explain_record(workspace, "r1", f"{ingested.file_id}:1")
     with pytest.raises(WorkspaceError, match="integrity"):
         query_metric(workspace, QueryScope(run_id="r1", metric="metric"))
 

@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from srs_agent.data.etl_srs import export_source, sha256
 from srs_agent.data.inspect_csv import inspect_csv
+from srs_agent.data.raw_lookup import RawLookup
 from srs_agent.schemas import IngestResult, Run, SourceManifest
 
 SQL = """
@@ -33,6 +34,7 @@ class Workspace:
     def __init__(self, root: Path):
         self.root = root.resolve()
         self.database = self.root / "catalog.sqlite3"
+        self.raw_lookup = RawLookup()
 
     def _connect(self, write=False):
         if write:
