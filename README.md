@@ -83,6 +83,18 @@ python -m venv .venv
 
 使用精确十进制原始值判断非零，支持与 query 相同的文件/小区/UE/局部时间范围。输出 TRUE、FALSE、UNKNOWN、流控剔除及原因计数，满足 `observed = TRUE + FALSE + UNKNOWN + excluded_flow`。已知样本分母为 TRUE+FALSE；全空或缺列时返回未知而非 0%。有未知值或流控影响时不提供完整观测范围占比。按文件/小区分组并保留样本 record_id；数字非零不等同业务生效，段级和物理规则见 [待确认清单](docs/pending-decisions.md)。
 
+## 描述性 A/B 对比
+
+```powershell
+.\.venv\Scripts\srs-agent.exe ingest .\local_data\a.csv --experiment exp1 --run a1 --arm A --repetition 1
+.\.venv\Scripts\srs-agent.exe ingest .\local_data\b.csv --experiment exp1 --run b1 --arm B --repetition 1
+.\.venv\Scripts\srs-agent.exe compare --run-a a1 --run-b b1 --metric preSinr --stratify-metric usrRsrp --bin-width 5
+```
+
+重复 `--run-a` / `--run-b` 可比较多轮；要求同一实验、正确 arm、每组 repetition 唯一。分片应挂载到同一 run；拒绝跨比较 run 重复挂载同一源文件，以免重复计数。输出每轮和每组的原始值均值/分位数、按记录加权与各轮等权结果、小区构成、按小区及可选原始值桶的共同支持对比，以及探索性差异排名。
+
+`--min-samples` 默认每侧至少 5 个有效样本；稀疏/未知分层不进入共同支持，但保留在组总体审计中。分桶用 `floor(raw_value / bin_width)`，桶区间左闭右开；不推断物理单位。结果仅为描述性差异，不给显著性、置信区间或因果结论。最多 20 个 run、总计 20 万条观测，超限要求缩小小区/UE 范围，不自动采样。
+
 ## 模型配置
 
 沿用 Analysis-Helper 的 `LLM_*` 环境变量：复制 `.env.example` 为本地 `.env`，设置 provider、base URL、model 和 key。操作系统环境变量优先于 `.env`。模型配置仅由模型命令加载，不影响离线预检。

@@ -193,6 +193,13 @@ class Workspace:
             ],
         }
 
+    def run_info(self, run_id: str) -> Run:
+        with closing(self._connect()) as connection:
+            row = connection.execute("SELECT * FROM runs WHERE run_id=?", [run_id]).fetchone()
+        if row is None:
+            raise WorkspaceError("Unknown run")
+        return Run.model_validate(dict(row))
+
     def save_artifact(self, result: dict) -> dict:
         artifact_id = "art_" + uuid4().hex
         folder = self._inside("artifacts")

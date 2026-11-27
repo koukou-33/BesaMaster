@@ -225,6 +225,37 @@ def nonzero_command(
         )
 
 
+@app.command("compare")
+def compare_command(
+    run_a: Annotated[list[str], typer.Option()],
+    run_b: Annotated[list[str], typer.Option()],
+    metric: Annotated[str, typer.Option()],
+    cell: str | None = None,
+    crnti: str | None = None,
+    stratify_metric: str | None = None,
+    bin_width: float = 5.0,
+    min_samples: int = 5,
+    workspace: Path | None = None,
+):
+    """Describe A/B differences, repetitions, composition and common-support strata."""
+    from srs_agent.analysis.comparison import compare_runs
+
+    with data_errors():
+        emit(
+            compare_runs(
+                open_workspace(workspace),
+                run_a,
+                run_b,
+                metric,
+                cell=cell,
+                crnti=crnti,
+                stratify_metric=stratify_metric,
+                bin_width=bin_width,
+                min_samples=min_samples,
+            )
+        )
+
+
 @app.command("model-check")
 def model_check():
     """Send one synthetic JSON probe to the configured model; no CSV data is sent."""
