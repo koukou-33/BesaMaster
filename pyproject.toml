@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "besa-master"
+version = "0.1.0"
+description = "Local 5G NR SRS diagnostic tooling"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+srs-agent = "srs_agent.app.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

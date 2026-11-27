@@ -1,0 +1,9 @@
+* text=auto
+*.py text eol=lf
+*.md text eol=lf
+*.toml text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.ps1 text eol=crlf
+# Preserve the approved sample byte-for-byte, including original line endings.
+NR_SRS_05-26_17-22-05.csv -text
