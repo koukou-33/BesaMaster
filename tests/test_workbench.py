@@ -75,6 +75,23 @@ def test_manual_job_report_and_hash_check(service):
     assert report.status_code == 200
     assert "/content/artifact/" in report.text
     assert "file:///" not in report.text
+    headers = {"X-Besa-Token": server.token}
+    draft = client.post(
+        "/api/case-draft",
+        json={"job_id": job_id, "title": "synthetic x", "conclusion": "x nonzero facts only"},
+        headers=headers,
+    )
+    assert draft.status_code == 200
+    case_id = draft.json()["case_id"]
+    assert client.get("/api/knowledge?query=synthetic").json() == []
+    review = client.post(
+        "/api/case-review",
+        json={"case_id": case_id, "revision": 1, "decision": "approve", "reviewer": "test-only"},
+        headers=headers,
+    )
+    assert review.status_code == 200
+    assert client.get("/api/knowledge?query=synthetic").json()[0]["case_id"] == case_id
+    assert len(client.get("/api/case-history", params={"case_id": case_id}).json()) == 2
     (server.workspace.root / "jobs" / job_id / "report.html").write_text(
         "tampered", encoding="utf-8"
     )

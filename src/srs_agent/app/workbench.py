@@ -21,6 +21,7 @@ from srs_agent.analysis.selection import Selection, summarize_selection
 from srs_agent.config import Settings
 from srs_agent.data.etl_srs import sha256
 from srs_agent.data.workspace import Workspace, WorkspaceError
+from srs_agent.knowledge.store import CaseStore
 from srs_agent.llm.client import ModelClient
 from srs_agent.schemas import Run
 
@@ -152,6 +153,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(document.encode(), content_type="text/html; charset=utf-8")
             if url.path == "/api/runs":
                 return self.respond(catalog(self.server.workspace))
+            if url.path == "/api/knowledge":
+                return self.respond(
+                    CaseStore(self.server.workspace).search(parse_qs(url.query)["query"][0])
+                )
+            if url.path == "/api/case-history":
+                return self.respond(
+                    CaseStore(self.server.workspace).history(parse_qs(url.query)["case_id"][0])
+                )
             if url.path == "/api/fields":
                 run = parse_qs(url.query)["run"][0]
                 _, data = inputs(self.server.workspace, AskRequest(question="字段目录", run_id=run))
@@ -275,6 +284,16 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 job_id = self.server.submit(request, plan)
                 return self.respond({"job_id": job_id}, 202)
+            if url.path == "/api/case-draft":
+                payload = self.body_json()
+                if set(payload) != {"job_id", "title", "conclusion"}:
+                    raise WorkspaceError("Invalid case draft fields")
+                return self.respond(CaseStore(ws).draft(**payload))
+            if url.path == "/api/case-review":
+                payload = self.body_json()
+                if set(payload) - {"case_id", "revision", "decision", "reviewer", "note"}:
+                    raise WorkspaceError("Invalid case review fields")
+                return self.respond(CaseStore(ws).review(**payload))
             if url.path in ("/api/cancel", "/api/resume"):
                 job_id = self.body_json()["job_id"]
                 result = (

@@ -79,6 +79,22 @@ def render_report(folder, state, evidence):
             + "".join("<li>" + escaped(n) + "</li>" for n in notes)
             + "</ul></section>"
         )
+    references = state.get("catalog", {}).get("approved_examples", [])
+    if references:
+        document += (
+            "<section><h2>规划时参考的已审核历史案例</h2><p>历史经验用于规划，不是当前数据的证明。</p><ul>"
+            + "".join(
+                "<li>"
+                + escaped(r["title"])
+                + " · "
+                + escaped(r["case_id"])
+                + " / revision "
+                + escaped(r["revision"])
+                + "</li>"
+                for r in references
+            )
+            + "</ul></section>"
+        )
     document += (
         "<section><h2>已冻结的分析范围</h2><pre>"
         + escaped(json.dumps(state["request"], ensure_ascii=False, indent=2))

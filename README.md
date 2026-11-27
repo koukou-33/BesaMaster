@@ -147,6 +147,19 @@ python -m venv .venv
 
 工作台仅监听本机 IPv4，校验 Host/Origin 和写请求 token，最多同时运行两个分析。可用 `--workspace` 和 `--port` 指定本地工作区与端口；Ctrl+C 关闭时取消运行任务。当前页面显示最近 50 个任务；上传暂存于工作区 uploads，未自动清理。页面不提供模型密钥输入或远程部署入口。
 
+## 案例草稿、审核与检索
+
+```powershell
+.\.venv\Scripts\srs-agent.exe case-draft --job-id <job_id> --title "案例标题" --conclusion "人工结论与成立条件"
+.\.venv\Scripts\srs-agent.exe case-history <case_id>
+.\.venv\Scripts\srs-agent.exe case-review <case_id> --revision 1 --decision approve --reviewer "审核人" --note "审核依据"
+.\.venv\Scripts\srs-agent.exe knowledge "usrRsrp"
+```
+
+工作台也可从当前报告创建草稿、查看历史、审核和检索。草稿绑定已验证的任务证据；只有人工显式 `approve` 后才进入 FTS5/字面关键词检索。`reject` 驳回草稿，`revoke` 撤回已通过案例；审核必须带当前 revision，避免覆盖并发修改，历史版本不删除。
+
+检索严格按 `source_type` / `source_version` 过滤，排除证据或原始来源损坏的案例。自然语言任务最多引用三个已审核案例，固定引用版本，仅作为规划上下文，不作为当前数据的证明。模型工具表不包含草稿审核能力，不自动创建或批准业务规则。当前未接入向量检索，也不把经验文本自动变成可执行物理规则。
+
 ## 开发检查
 
 ```powershell

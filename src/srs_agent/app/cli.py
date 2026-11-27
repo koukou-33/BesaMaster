@@ -417,6 +417,66 @@ def cancel_command(job_id: str, workspace: Path | None = None):
         emit(cancel_job(open_workspace(workspace), job_id))
 
 
+@app.command("case-draft")
+def case_draft_command(
+    job_id: Annotated[str, typer.Option()],
+    title: Annotated[str, typer.Option()],
+    conclusion: Annotated[str, typer.Option()],
+    workspace: Path | None = None,
+):
+    """Create an evidence-bound case draft; not retrievable until explicitly reviewed."""
+    from srs_agent.knowledge.store import CaseStore
+
+    with data_errors():
+        emit(CaseStore(open_workspace(workspace)).draft(job_id, title, conclusion))
+
+
+@app.command("case-review")
+def case_review_command(
+    case_id: str,
+    revision: Annotated[int, typer.Option()],
+    decision: Annotated[str, typer.Option()],
+    reviewer: Annotated[str, typer.Option()],
+    note: str = "",
+    workspace: Path | None = None,
+):
+    """Explicitly approve/reject a draft or revoke an approved case; retain revision history."""
+    from srs_agent.knowledge.store import CaseStore
+
+    with data_errors():
+        emit(
+            CaseStore(open_workspace(workspace)).review(case_id, revision, decision, reviewer, note)
+        )
+
+
+@app.command("case-history")
+def case_history_command(case_id: str, workspace: Path | None = None):
+    from srs_agent.knowledge.store import CaseStore
+
+    with data_errors():
+        emit({"revisions": CaseStore(open_workspace(workspace)).history(case_id)})
+
+
+@app.command("knowledge")
+def knowledge_command(
+    query: str,
+    source_type: str = "L1_SRS",
+    source_version: str = "srs-csv.v1",
+    workspace: Path | None = None,
+):
+    """Search only reviewed, evidence-valid cases with strict source/version isolation."""
+    from srs_agent.knowledge.store import CaseStore
+
+    with data_errors():
+        emit(
+            {
+                "cases": CaseStore(open_workspace(workspace)).search(
+                    query, source_type=source_type, source_version=source_version
+                )
+            }
+        )
+
+
 @app.command("model-check")
 def model_check():
     """Send one synthetic JSON probe to the configured model; no CSV data is sent."""
