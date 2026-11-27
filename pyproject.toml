@@ -7,11 +7,26 @@ name = "besa-master"
 version = "0.1.0"
 description = "Local 5G NR SRS diagnostic tooling"
 readme = "README.md"
-requires-python = ">=3.11"
-dependencies = []
+requires-python = ">=3.12"
+dependencies = [
+  "pydantic-settings>=2.10,<3",
+  "typer>=0.16,<1",
+  "httpx==0.28.1",
+  "python-dotenv==1.1.1",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<10", "ruff>=0.12,<1"]
 
 [project.scripts]
 srs-agent = "srs_agent.app.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
