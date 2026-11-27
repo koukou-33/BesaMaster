@@ -11,7 +11,7 @@ from srs_agent.schemas import QueryScope
 FLOW_POLICY = "tlv_trim_last_nonempty.v1"
 
 
-def prepare_metric_query(workspace: Workspace, scope: QueryScope):
+def prepare_metric_query(workspace: Workspace, scope: QueryScope, *, allow_missing=False):
     """Return the same scoped rows and TLV eligibility to statistics and charts."""
     if (scope.start_slot is not None or scope.end_slot is not None) and not scope.domain_id:
         raise WorkspaceError("Slot filters require a domain ID; local cycles cannot be mixed")
@@ -59,7 +59,7 @@ def prepare_metric_query(workspace: Workspace, scope: QueryScope):
                 "column_position": column.position if column else None,
             }
         )
-    if not found:
+    if not found and not allow_missing:
         raise WorkspaceError("Requested metric is absent from every mounted source")
     conditions = []
     for column, value, operator in [

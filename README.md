@@ -75,6 +75,14 @@ python -m venv .venv
 
 `srs-selection.v1` JSON 含 `artifact_id`、`run_id`、`metric`、`mode: record_set`、`record_ids` 和 `windows`。当前支持导出供审计；应用内自动接收选区留到工作台阶段。
 
+## 条目级非零占比
+
+```powershell
+.\.venv\Scripts\srs-agent.exe nonzero --run sample-01 --cell 2 --metric usrRsrp
+```
+
+使用精确十进制原始值判断非零，支持与 query 相同的文件/小区/UE/局部时间范围。输出 TRUE、FALSE、UNKNOWN、流控剔除及原因计数，满足 `observed = TRUE + FALSE + UNKNOWN + excluded_flow`。已知样本分母为 TRUE+FALSE；全空或缺列时返回未知而非 0%。有未知值或流控影响时不提供完整观测范围占比。按文件/小区分组并保留样本 record_id；数字非零不等同业务生效，段级和物理规则见 [待确认清单](docs/pending-decisions.md)。
+
 ## 模型配置
 
 沿用 Analysis-Helper 的 `LLM_*` 环境变量：复制 `.env.example` 为本地 `.env`，设置 provider、base URL、model 和 key。操作系统环境变量优先于 `.env`。模型配置仅由模型命令加载，不影响离线预检。

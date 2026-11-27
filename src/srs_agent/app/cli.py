@@ -192,6 +192,39 @@ def chart_command(
         )
 
 
+@app.command("nonzero")
+def nonzero_command(
+    run: Annotated[str, typer.Option()],
+    metric: Annotated[str, typer.Option()],
+    cell: str | None = None,
+    crnti: str | None = None,
+    file_id: str | None = None,
+    domain_id: str | None = None,
+    start_slot: int | None = None,
+    end_slot: int | None = None,
+    workspace: Path | None = None,
+):
+    """Count TRUE/FALSE/UNKNOWN raw nonzero records and preserve denominators."""
+    from srs_agent.analysis.activation import analyze_nonzero
+
+    with data_errors():
+        emit(
+            analyze_nonzero(
+                open_workspace(workspace),
+                QueryScope(
+                    run_id=run,
+                    metric=metric,
+                    cell=cell,
+                    crnti=crnti,
+                    file_id=file_id,
+                    domain_id=domain_id,
+                    start_slot=start_slot,
+                    end_slot=end_slot,
+                ),
+            )
+        )
+
+
 @app.command("model-check")
 def model_check():
     """Send one synthetic JSON probe to the configured model; no CSV data is sent."""
