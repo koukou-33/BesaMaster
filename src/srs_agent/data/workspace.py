@@ -31,10 +31,19 @@ class WorkspaceError(ValueError):
 
 
 class Workspace:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, *, artifact_key: str | None = None):
         self.root = root.resolve()
         self.database = self.root / "catalog.sqlite3"
         self.raw_lookup = RawLookup()
+        self._artifact_key = artifact_key
+
+    def new_artifact_id(self):
+        token = (
+            hashlib.sha256(self._artifact_key.encode()).hexdigest()[:32]
+            if self._artifact_key
+            else uuid4().hex
+        )
+        return "art_" + token
 
     def _connect(self, write=False):
         if write:
@@ -201,7 +210,7 @@ class Workspace:
         return Run.model_validate(dict(row))
 
     def save_artifact(self, result: dict) -> dict:
-        artifact_id = "art_" + uuid4().hex
+        artifact_id = self.new_artifact_id()
         folder = self._inside("artifacts")
         folder.mkdir(exist_ok=True)
         result = {"artifact_id": artifact_id, **result}

@@ -88,6 +88,15 @@ def emit(result: dict):
     typer.echo(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
 
 
+def configured_model():
+    try:
+        settings = Settings()
+        settings.require_model()
+    except ValueError:
+        raise ValueError("Model configuration invalid or incomplete; check local .env") from None
+    return ModelClient(settings)
+
+
 @app.command("ingest")
 def ingest_command(
     path: Annotated[Path, typer.Argument(exists=True, file_okay=True, dir_okay=False)],
@@ -338,6 +347,65 @@ def coupling_command(
                 max_gap_slots=max_gap_slots,
             )
         )
+
+
+@app.command("ask")
+def ask_command(
+    question: Annotated[str, typer.Argument()],
+    run: str | None = None,
+    run_a: Annotated[list[str] | None, typer.Option()] = None,
+    run_b: Annotated[list[str] | None, typer.Option()] = None,
+    cell: str | None = None,
+    crnti: str | None = None,
+    file_id: str | None = None,
+    domain_id: str | None = None,
+    start_slot: int | None = None,
+    end_slot: int | None = None,
+    budget_seconds: float = 180,
+    workspace: Path | None = None,
+):
+    """Plan via the configured model; execute bounded local tools and render factual HTML."""
+    from srs_agent.agent.contracts import AskRequest
+    from srs_agent.agent.engine import start_job
+
+    with data_errors():
+        request = AskRequest(
+            question=question,
+            run_id=run,
+            runs_a=run_a or [],
+            runs_b=run_b or [],
+            cell=cell,
+            crnti=crnti,
+            file_id=file_id,
+            domain_id=domain_id,
+            start_slot=start_slot,
+            end_slot=end_slot,
+            budget_seconds=budget_seconds,
+        )
+        emit(asyncio.run(start_job(open_workspace(workspace), request, configured_model())))
+
+
+@app.command("resume")
+def resume_command(job_id: str, workspace: Path | None = None):
+    """Resume a job using its remaining original budget and verified completed evidence."""
+    from srs_agent.agent.engine import job_folder, resume_job
+
+    with data_errors():
+        ws = open_workspace(workspace)
+        state = json.loads((job_folder(ws, job_id) / "state.json").read_text(encoding="utf-8"))
+        planner = None
+        if state["plan"] is None:
+            planner = configured_model()
+        emit(asyncio.run(resume_job(ws, job_id, planner)))
+
+
+@app.command("cancel")
+def cancel_command(job_id: str, workspace: Path | None = None):
+    """Request cancellation of a running analysis without deleting its evidence."""
+    from srs_agent.agent.engine import cancel_job
+
+    with data_errors():
+        emit(cancel_job(open_workspace(workspace), job_id))
 
 
 @app.command("model-check")

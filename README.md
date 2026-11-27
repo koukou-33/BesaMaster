@@ -2,7 +2,7 @@
 
 面向 Windows 的 5G NR SRS 基带诊断工具，计划支持本地 CSV 分析、证据溯源及内部模型 API。
 
-已实现输入预检、模型连接和基础数据闭环：CSV 归档与 Parquet/SQLite 持久化、重复表头首列选择、全空列裁剪、TLV 流控裁剪、按小区/UE 查询原始值统计、原始行回查，以及支持点击和框选的独立离线图表。完整场景分析及 Agent 尚未实现。
+已实现 CSV/Parquet/SQLite 数据闭环、TLV 流控过滤、独立离线图表、条目级非零占比、描述性 A/B、突变候选和局部时滞联动，以及自然语言计划 → 本地工具 → 证据核验 → 事实报告。段级规则、物理结论和多源功能仍受 [待确认业务事项](docs/pending-decisions.md) 限制。
 
 ## 设计资料
 
@@ -116,7 +116,24 @@ python -m venv .venv
 .\.venv\Scripts\srs-agent.exe model-check
 ```
 
-该命令发送固定的 `{"ok":true}` 合成探测，不发送 CSV。适配器包含总调用预算、单次请求超时、有限重试、响应大小限制和脱敏错误。当前只实现 JSON 响应路径，未接入工具调用、Agent 或结构化恢复。
+该命令发送固定的 `{"ok":true}` 合成探测，不发送 CSV。适配器包含总调用预算、单次请求超时、有限重试、响应大小限制和脱敏错误。Agent 使用已验证的 JSON 计划路径；未启用原生 tool_calls。
+
+## 自然语言分析与恢复
+
+```powershell
+.\.venv\Scripts\srs-agent.exe ask "统计 usrRsrp 原始值非零占比，绘制图表，只描述事实" --run sample-01 --cell 2
+.\.venv\Scripts\srs-agent.exe ask "比较 preSinr 的 A/B 原始值差异" --run-a a1 --run-b b1
+.\.venv\Scripts\srs-agent.exe cancel <job_id>
+.\.venv\Scripts\srs-agent.exe resume <job_id>
+```
+
+模型只接收问题、已固定的范围、run 元信息和有界字段目录，不发送原始记录或数据数值。JSON 计划最多 4 个步骤，仅允许 query/nonzero/compare/changes/coupling/chart，不能指定文件路径、SQL、代码或越出给定 run。通用数值阈值随证据记录；不以模型意见覆盖业务规则。
+
+每个步骤在独立本地子进程执行，默认总预算 180 秒（`--budget-seconds 1..600`），含模型请求/重试和工具执行。`jobs/<job_id>/state.json` 保存计划、来源快照、指纹、已消耗时间与证据哈希。取消会终止当前工具；恢复复用已核验结果和剩余预算，已发布但未完成回执的工具也复用同一产物 ID。异常退出后的未记账时间保守计入预算；预算耗尽需创建新任务，不会自动重置。单任务 SQLite 锁避免并发重复执行。
+
+`report.html` 由程序直接从已核验的证据渲染，数字不经过模型改写。Gate 检查工具版本、scope、参数、单位、流控政策、来源、哈希和非零分母守恒。`VERIFIED_FACTS` 仅指已计算观测事实；空分母、常量联动或不足连续点为 `INDETERMINATE`，不算完成物理诊断。报告统一为 FACT_ONLY；`NEEDS_EXPERT` 保留必要业务确认，失败、预算耗尽、无进展都有明确停止状态。
+
+本轮使用直接 Python 状态机实现三阶段和恢复，尚未引入 LangGraph、自由探索 SQL、RAG Playbook 或模型自由撰写结论。模型可提出补充信息建议，但不能标记 Goal 完成。无效计划不执行；同一任务最多允许两次规划调用（通过 resume 重试）。
 
 ## 开发检查
 

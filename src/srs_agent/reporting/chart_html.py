@@ -137,8 +137,8 @@ def build_chart(
                     }
                 )
                 previous = row
-    artifact_id = "art_" + uuid4().hex
-    stage = workspace._inside(f"staging/{artifact_id}")
+    artifact_id = workspace.new_artifact_id()
+    stage = workspace._inside(f"staging/{artifact_id}_{uuid4().hex}")
     stage.mkdir(parents=True)
     manifest = {
         "artifact_id": artifact_id,
