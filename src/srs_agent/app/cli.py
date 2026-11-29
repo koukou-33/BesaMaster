@@ -9,9 +9,11 @@ from typing import Annotated
 import typer
 
 from srs_agent import __version__
+from srs_agent.agent.graph import DiagnosticEngine
 from srs_agent.config import get_settings
 from srs_agent.data.etl_srs import ingest_srs_csv
 from srs_agent.data.workspace import Workspace, make_run_mount
+from srs_agent.llm.client import OpenAICompatibleClient
 from srs_agent.schemas import ArmType, ScopeFilter, ToolArtifact
 from srs_agent.tools import (
     analyze_ab_comparison,
@@ -310,6 +312,60 @@ def cmd_sql(
     ws = Workspace(get_settings(workspace_dir=workspace_dir))
     art = run_safe_sql(ws, sql=query, run_ids=run, max_rows=max_rows)
     _emit_artifact(art, as_json)
+
+
+@app.command("model-check")
+def cmd_model_check(
+    workspace_dir: Annotated[Path | None, typer.Option("--workspace", help="工作区目录")] = None,
+) -> None:
+    """发送无数据合成探测请求校验内部 OpenAI 兼容模型连通性。"""
+    settings = get_settings(workspace_dir=workspace_dir)
+    client = OpenAICompatibleClient(settings=settings, max_calls=2)
+    res = client.probe_connectivity()
+    typer.echo(json.dumps(res, indent=2, ensure_ascii=False))
+
+
+@app.command("diagnose")
+def cmd_diagnose(
+    question: Annotated[str, typer.Argument(help="自然语言诊断问题")],
+    run: Annotated[list[str] | None, typer.Option("--run", help="挂载的 run_id（可重复传多个）")] = None,
+    cell: Annotated[int | None, typer.Option("--cell", help="按 logicCellId 筛选")] = None,
+    crnti: Annotated[int | None, typer.Option("--crnti", help="按 crnti 筛选")] = None,
+    slot_range: Annotated[str | None, typer.Option("--slot-range", help="区间 start:end")] = None,
+    offline: Annotated[bool, typer.Option("--offline", help="强制使用本地确定性规则编排（不调远程模型）")] = False,
+    workspace_dir: Annotated[Path | None, typer.Option("--workspace", help="工作区目录")] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="输出完整 JSON 结构")] = False,
+) -> None:
+    """执行 LangGraph 3 节点闭环智能诊断并输出核验后的 Markdown 报告。"""
+    ws = Workspace(get_settings(workspace_dir=workspace_dir))
+    mounts = ws.list_runs(run_ids=run)
+    if not mounts:
+        raise typer.BadParameter("No matching runs found in workspace. Run `srs-agent ingest` first.")
+    scope = _build_scope(cell=cell, crnti=crnti, slot_range=slot_range)
+    engine = DiagnosticEngine(ws, offline_mode=offline)
+    result = engine.run_diagnosis(question=question, runs=mounts, scope=scope)
+    if as_json or result["status"] != "COMPLETED":
+        typer.echo(json.dumps(result, indent=2, ensure_ascii=False))
+    else:
+        typer.echo(result["final_report"]["rendered_markdown"])
+
+
+@app.command("resume")
+def cmd_resume(
+    analysis_id: Annotated[str, typer.Argument(help="被中断挂起的 analysis_id")],
+    reply: Annotated[str, typer.Option("--reply", help="人工确认回复内容")],
+    offline: Annotated[bool, typer.Option("--offline", help="离线模式")] = False,
+    workspace_dir: Annotated[Path | None, typer.Option("--workspace", help="工作区目录")] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="输出完整 JSON")] = False,
+) -> None:
+    """基于 SqliteSaver 检查点恢复被 HITL 中断挂起的诊断任务。"""
+    ws = Workspace(get_settings(workspace_dir=workspace_dir))
+    engine = DiagnosticEngine(ws, offline_mode=offline)
+    result = engine.resume_diagnosis(analysis_id=analysis_id, human_input=reply)
+    if as_json:
+        typer.echo(json.dumps(result, indent=2, ensure_ascii=False))
+    else:
+        typer.echo(result["final_report"]["rendered_markdown"])
 
 
 def main() -> None:

@@ -1,8 +1,35 @@
 # 存放路径：knowledge_assets/playbooks/ab_comparison.yaml
-# 职责：非同期 A/B 测试对比分析声明式诊断剧本（骨架占位）
+# 职责：非同期 A/B 测试对比分析声明式诊断剧本
 
 playbook_id: ab_comparison
 name: 非同期 A/B 测试对比分析
+description: 针对 A/B 双组多轮测试数据完成整体对比、背景混杂因素体检、RSRP 共同支持域分层对比与局部子群差异扫描。
 primary_grain: segment_window
-required_evidence: []
+trigger_keywords:
+  - "a/b"
+  - "ab对比"
+  - "ab测试"
+  - "两组对比"
+  - "前后版本对比"
+  - "对照"
+  - "arm"
+
+default_goals:
+  - goal_id: goal_schema_check
+    description: 盘点 A/B 挂载轮次、时钟对齐与覆盖完整性及可用字段
+    required_evidence_types: ["schema_overview"]
+  - goal_id: goal_ab_diff_and_confounder
+    description: 计算目标指标 B-A 差异、执行背景混杂因素体检与 RSRP 分层对比
+    required_evidence_types: ["ab_main_diff", "ab_confounder_check", "ab_stratified_diff"]
+  - goal_id: goal_ab_subgroup_scan
+    description: 执行多维子群差异扫描，防止整体均值掩盖局部切片 (a2 vs b2) 异常
+    required_evidence_types: ["subgroup_divergence_scan"]
+
+required_evidence:
+  - schema_overview
+  - ab_main_diff
+  - ab_confounder_check
+  - ab_stratified_diff
+  - subgroup_divergence_scan
+
 conditional_evidence: []

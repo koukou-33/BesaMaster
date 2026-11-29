@@ -1,8 +1,37 @@
 # 存放路径：knowledge_assets/playbooks/change_point.yaml
-# 职责：连续测试数据突变检测与波形对比声明式诊断剧本（骨架占位）
+# 职责：连续测试数据突变检测、开关切换前后深挖与波形形态对比剧本
 
 playbook_id: change_point
 name: 连续数据突变检测与波形对比
+description: 按 data_level 分线消除轮发假锯齿，扫描显著突变区间与 6 维波形特征，并在检出突变或开关切换时执行子群扫描定位 a2 vs b2。
 primary_grain: change_point
-required_evidence: []
-conditional_evidence: []
+trigger_keywords:
+  - "突变"
+  - "跳变"
+  - "毛刺"
+  - "波形"
+  - "切换前后"
+  - "开关切换"
+  - "抖动"
+  - "振荡"
+  - "异常段"
+
+default_goals:
+  - goal_id: goal_schema_check
+    description: 盘点挂载轮次覆盖状态与目标指标 data_level
+    required_evidence_types: ["schema_overview"]
+  - goal_id: goal_changepoint_scan
+    description: 按 data_level 分线扫描突变点、提取 6 维波形特征并生成全量 WebGL 图
+    required_evidence_types: ["changepoint_scan"]
+  - goal_id: goal_switch_or_cp_subgroups
+    description: 针对突变或开关切换前后执行多维子群扫描，排查局部子群 (a2 vs b2) 劣化
+    required_evidence_types: ["subgroup_divergence_scan"]
+
+required_evidence:
+  - schema_overview
+  - changepoint_scan
+
+conditional_evidence:
+  - condition: "has_change_point_or_switch"
+    require: "subgroup_divergence_scan"
+    reason: "检出突变点或问题涉及开关切换前后对比时，必须执行 scan_subgroup_divergence 以防整体均值掩盖局部异常。"

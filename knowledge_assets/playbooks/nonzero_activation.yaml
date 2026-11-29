@@ -1,8 +1,32 @@
 # 存放路径：knowledge_assets/playbooks/nonzero_activation.yaml
-# 职责：多份数据指标非零占比 / 特性生效比例分析声明式诊断剧本（骨架占位）
+# 职责：多份数据指标非零占比 / 特性生效比例分析与未生效拆解剧本
 
 playbook_id: nonzero_activation
 name: 指标非零占比与生效比例分析
+description: 严格遵循三值逻辑、分母守恒与覆盖门禁，输出条目级/轮发去重级/连接段级占比，并对未生效样本拆解原因树。
 primary_grain: segment
-required_evidence: []
-conditional_evidence: []
+trigger_keywords:
+  - "非零"
+  - "占比"
+  - "生效"
+  - "激活"
+  - "比例"
+  - "spf"
+  - "未生效"
+
+default_goals:
+  - goal_id: goal_schema_check
+    description: 核验数据轮次覆盖状态 (complete/partial) 与目标标志列存在性
+    required_evidence_types: ["schema_overview"]
+  - goal_id: goal_activation_and_breakdown
+    description: 统计多粒度非零/生效占比，并在存在未生效样本时完成原因拆解
+    required_evidence_types: ["activation_summary"]
+
+required_evidence:
+  - schema_overview
+  - activation_summary
+
+conditional_evidence:
+  - condition: "has_false_activation_records"
+    require: "off_group_breakdown"
+    reason: "存在未生效 (=0/FALSE) 样本时，必须提供 off_group_breakdown 未生效原因拆解。"

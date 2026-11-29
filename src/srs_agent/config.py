@@ -1,4 +1,4 @@
-"""Pydantic Settings 全局配置加载模块。"""
+"""Pydantic Settings 全局配置加载模块（兼容 Analysis-Helper LLM_* 环境变量与分节点模型覆盖）。"""
 
 from __future__ import annotations
 
@@ -59,7 +59,24 @@ class Settings(BaseSettings):
         validation_alias="SRS_DUCKDB_THREADS",
     )
 
-    # Agent 预算配置（Phase 2+ 共用）
+    # 内部 OpenAI 兼容模型配置（兼容 Analysis-Helper 的单 LLM_MODEL 配置及分节点覆盖）
+    llm_provider: str = Field(default="openai_compatible", validation_alias="LLM_PROVIDER")
+    llm_base_url: str = Field(default="", validation_alias="LLM_BASE_URL")
+    llm_api_key: str = Field(default="", validation_alias="LLM_API_KEY")
+    llm_model: str = Field(default="", validation_alias="LLM_MODEL")
+    llm_model_planner: str = Field(default="", validation_alias="LLM_MODEL_PLANNER")
+    llm_model_analyzer: str = Field(default="", validation_alias="LLM_MODEL_ANALYZER")
+    llm_model_synthesizer: str = Field(default="", validation_alias="LLM_MODEL_SYNTHESIZER")
+    llm_enable_vision: bool = Field(default=False, validation_alias="LLM_ENABLE_VISION")
+    llm_vision_model: str = Field(default="", validation_alias="LLM_VISION_MODEL")
+    llm_timeout_seconds: float = Field(default=60.0, validation_alias="LLM_TIMEOUT_SECONDS")
+    llm_max_retries: int = Field(default=2, validation_alias="LLM_MAX_RETRIES")
+    llm_prefer_native_tools: bool = Field(
+        default=True, validation_alias="LLM_PREFER_NATIVE_TOOLS"
+    )
+    llm_reasoning_effort: str = Field(default="", validation_alias="LLM_REASONING_EFFORT")
+
+    # Agent 预算配置
     max_steps: int = Field(default=8, validation_alias="SRS_MAX_STEPS")
     max_seconds: int = Field(default=180, validation_alias="SRS_MAX_SECONDS")
     max_model_calls: int = Field(default=12, validation_alias="SRS_MAX_MODEL_CALLS")
@@ -76,6 +93,21 @@ class Settings(BaseSettings):
 
     def resolved_knowledge_dir(self) -> Path:
         return self.knowledge_dir.expanduser().resolve()
+
+    def model_for_role(self, role: str) -> str:
+        """按节点角色获取模型名，未单独配置时自动回退至通用 LLM_MODEL。"""
+        role_map = {
+            "planner": self.llm_model_planner,
+            "analyzer": self.llm_model_analyzer,
+            "synthesizer": self.llm_model_synthesizer,
+            "vision": self.llm_vision_model,
+        }
+        chosen = role_map.get(role, "").strip()
+        return chosen or self.llm_model.strip()
+
+    @property
+    def has_live_llm_config(self) -> bool:
+        return bool(self.llm_base_url.strip() and self.model_for_role("analyzer"))
 
 
 def get_settings(

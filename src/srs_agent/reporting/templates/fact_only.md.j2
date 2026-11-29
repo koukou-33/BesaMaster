@@ -1,2 +1,38 @@
-{# fact_only.md.j2: FACT_ONLY_NEED_EXPERT 边界降级报告 Jinja2 模板（骨架占位） #}
-# 5G NR SRS 诊断报告（analysis_id: {{ analysis_id }}）
+# 5G NR SRS 诊断报告（analysis_id: {{ report.analysis_id }}）
+
+- **输出模式**：`{{ report.output_mode }}`（已关闭自动根因推断，仅交付程序核验事实）
+- **停止原因**：`{{ report.stop_reason }}`
+- **挂载轮次**：{{ run_summary_line }}
+- **覆盖状态**：`{{ overall_coverage }}` | **主分析粒度（Grain）**：`{{ primary_grain }}`
+{% if chart_paths %}- **独立交互式全量图表（双击浏览器离线打开）**：
+{% for cp in chart_paths %}  - `{{ cp }}`
+{% endfor %}{% endif %}
+
+## 1. 已核验事实摘要
+
+{% for c in report.verified_claims -%}
+- **[{{ c.evidence_kind }} | {{ c.artifact_ids | join(", ") }}]** {{ c.statement }}
+{% else -%}
+- 当前范围未提取到有效记录事实。
+{% endfor %}
+
+## 2. 触发边界与未闭环缺口
+
+{% for b in report.boundary_and_gaps -%}
+- {{ b }}
+{% else -%}
+- 当前探索模式或证据边界不足以做自动物理归因，交由基带研发专家拍板。
+{% endfor %}
+
+## 3. 建议下一步动作（人机协同 / Code Agent 接力）
+
+{% for act in report.suggested_expert_actions -%}
+{{ loop.index }}. {{ act }}
+{% endfor %}
+{% if drilldown_commands %}
+## 4. 原始宽表快速回查命令
+
+{% for cmd in drilldown_commands -%}
+- {{ cmd }}
+{% endfor %}
+{% endif %}

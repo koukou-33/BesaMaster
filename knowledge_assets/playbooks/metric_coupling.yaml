@@ -1,8 +1,30 @@
 # 存放路径：knowledge_assets/playbooks/metric_coupling.yaml
-# 职责：单份数据内多指标联动与预期校验声明式诊断剧本（骨架占位）
+# 职责：单份数据内多指标联动与 3 级物理/统计预期校验剧本
 
 playbook_id: metric_coupling
 name: 单数据多指标联动与预期校验
+description: 在同 (segment_id, resourceId) 时间轴上分析双指标时滞、波形匹配、Spearman 相关性、第三指标三角验证与 3 级预期标尺。
 primary_grain: resource
-required_evidence: []
+trigger_keywords:
+  - "联动"
+  - "同步"
+  - "相关"
+  - "时滞"
+  - "预期"
+  - "ta"
+  - "ds"
+  - "耦合"
+
+default_goals:
+  - goal_id: goal_schema_check
+    description: 核查待联动双指标及第三验证指标的可用性与物理单位 (raw/dBm/dB)
+    required_evidence_types: ["schema_overview"]
+  - goal_id: goal_coupling_check
+    description: 计算双指标时滞、相关性、三角验证与 3 级预期标尺判定
+    required_evidence_types: ["metric_coupling_analysis"]
+
+required_evidence:
+  - schema_overview
+  - metric_coupling_analysis
+
 conditional_evidence: []

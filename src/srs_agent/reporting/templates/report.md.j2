@@ -1,2 +1,41 @@
-{# report.md.j2: CONCLUSIVE 诊断报告 Jinja2 模板（骨架占位） #}
-# 5G NR SRS 诊断报告（analysis_id: {{ analysis_id }}）
+# 5G NR SRS 诊断报告（analysis_id: {{ report.analysis_id }}）
+
+- **输出模式**：`{{ report.output_mode }}` | **停止原因**：`{{ report.stop_reason }}`
+- **挂载轮次**：{{ run_summary_line }}
+- **覆盖状态**：`{{ overall_coverage }}` | **主分析粒度（Grain）**：`{{ primary_grain }}`
+{% if chart_paths %}- **独立交互式全量图表（双击浏览器离线打开）**：
+{% for cp in chart_paths %}  - `{{ cp }}`
+{% endfor %}{% endif %}
+{% if report.direct_answer %}
+## 0. 核心结论摘要
+
+{{ report.direct_answer }}
+{% endif %}
+## 1. 已核验证据断言（程序数值与覆盖核验通过）
+
+{% for c in report.verified_claims -%}
+{{ loop.index }}. **[{{ c.evidence_kind }} | {{ c.artifact_ids | join(", ") }}]** {{ c.statement }}
+{% else -%}
+- 暂无通过核验的结构化断言。
+{% endfor %}
+{% if subgroup_table_rows %}
+## 2. 自动捕获的显著子群对比（`a2 vs b2`）
+
+| 细分维度与子群 | 样本数（前/后 或 A/B） | 均值对比（A→B） | P99 极值（A→B） | 一阶差分抖动（A→B） | 效应量得分 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+{% for r in subgroup_table_rows -%}
+| `{{ r.subgroup }}` | {{ r.count_a }} / {{ r.count_b }} | {{ r.mean_a }} → {{ r.mean_b }} ({{ r.delta_mean }}) | {{ r.p99_a }} → {{ r.p99_b }} | {{ r.jitter_a }} → {{ r.jitter_b }} | **{{ r.effect_score }}** |
+{% endfor %}
+{% endif %}
+{% if report.boundary_and_gaps %}
+## 3. 数据边界与限制说明
+
+{% for b in report.boundary_and_gaps -%}
+- {{ b }}
+{% endfor %}
+{% endif %}
+## 4. 快速下钻与原始行溯源
+
+{% for cmd in drilldown_commands -%}
+- {{ cmd }}
+{% endfor %}
