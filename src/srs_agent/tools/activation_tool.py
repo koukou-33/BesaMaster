@@ -167,13 +167,22 @@ def analyze_nonzero_activation(
     # 未生效样本 (st is False) 分层原因拆解 (off_group_breakdown)
     off_rows = [r for r, st in zip(valid_rows, states, strict=False) if st is False]
     off_breakdown: dict[str, Any] = {
+        "breakdown_mode": "feature_rules" if feat_rules.get("prerequisite_chain") else "generic_cell_distribution",
         "total_false_records": len(off_rows),
         "feature_rules_applied": resolved_feature,
         "reasons": [],
+        "by_cell_false_counts": {},
         "residual_unexplained_count": 0,
         "residual_unexplained_ratio": None,
         "residual_sample_record_ids": [],
     }
+
+    if off_rows:
+        cell_false_map: dict[str, int] = {}
+        for r in off_rows:
+            ck = str(r.get("cell_key", "unknown_cell"))
+            cell_false_map[ck] = cell_false_map.get(ck, 0) + 1
+        off_breakdown["by_cell_false_counts"] = cell_false_map
 
     if off_rows and feat_rules.get("prerequisite_chain"):
         chain = feat_rules["prerequisite_chain"]

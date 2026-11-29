@@ -89,23 +89,28 @@ def _load_prompt(filename: str) -> str:
 
 
 def _infer_metrics_from_question(question: str, default_primary: str = "usrRsrp") -> list[str]:
-    """从自然语言问句中利用权威字典与别名提取提及的指标列。"""
+    """从自然语言问句中利用权威字典与别名提取提及的指标列（严格保持问句中从左到右出现的先后顺序）。"""
     cat = load_field_catalog("l1_srs", "v1")
     q_low = question.lower()
-    found: list[str] = []
+    matched_positions: dict[str, int] = {}
 
-    # 先匹配显式字段名，再匹配常见别名（按长度降序防短词误中）
     candidates = sorted(cat.alias_map.items(), key=lambda kv: len(kv[0]), reverse=True)
     for alias_low, canonical in candidates:
+        pos: int | None = None
         if len(alias_low) <= 2 and alias_low.isascii():
-            if re.search(rf"\b{re.escape(alias_low)}\b", q_low) and canonical not in found:
-                found.append(canonical)
-        elif alias_low in q_low and canonical not in found:
-            found.append(canonical)
+            m = re.search(rf"\b{re.escape(alias_low)}\b", q_low)
+            if m:
+                pos = m.start()
+        else:
+            idx = q_low.find(alias_low)
+            if idx != -1:
+                pos = idx
+        if pos is not None and (canonical not in matched_positions or pos < matched_positions[canonical]):
+            matched_positions[canonical] = pos
 
-    # 过滤纯时间/身份锚点列，保留业务测量与开关列在前
+    ordered = [k for k, _ in sorted(matched_positions.items(), key=lambda kv: kv[1])]
     coord_names = {"logicCellId", "crnti", "uwDate", "uwTime", "frmNum", "subFrmNum", "slotId", "resourceId"}
-    biz = [c for c in found if c not in coord_names]
+    biz = [c for c in ordered if c not in coord_names]
     return biz if biz else [default_primary]
 
 

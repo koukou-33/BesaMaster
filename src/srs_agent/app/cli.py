@@ -9,6 +9,10 @@ from typing import Annotated
 import typer
 
 from srs_agent import __version__
+from srs_agent.agent.code_handoff import (
+    build_online_code_handoff_bundle,
+    validate_and_apply_code_catalog_patch,
+)
 from srs_agent.agent.graph import DiagnosticEngine
 from srs_agent.config import get_settings
 from srs_agent.data.etl_srs import ingest_srs_csv
@@ -461,6 +465,55 @@ def cmd_workbench(
         ],
         check=True,
     )
+
+
+@app.command("handoff")
+def cmd_handoff(
+    analysis: Annotated[str, typer.Option("--analysis", help="目标 analysis_id")],
+    note: Annotated[str, typer.Option("--note", help="补充给 Code Agent 的排查说明")] = "",
+    output_zip: Annotated[Path | None, typer.Option("--output-zip", help="自定义输出 ZIP 路径")] = None,
+    workspace_dir: Annotated[Path | None, typer.Option("--workspace", help="工作区目录")] = None,
+) -> None:
+    """生成面向只读 Code Agent 的在线源码排查交接包（含 SHA-256 证据清单，不含原始 CSV/密钥）。"""
+    ws = Workspace(get_settings(workspace_dir=workspace_dir))
+    bundle = build_online_code_handoff_bundle(
+        ws,
+        analysis_id=analysis,
+        developer_note=note,
+        output_zip_path=output_zip,
+    )
+    typer.echo(json.dumps(bundle, indent=2, ensure_ascii=False))
+
+
+@app.command("import-catalog-patch")
+def cmd_import_catalog_patch(
+    patch_file: Annotated[Path, typer.Argument(help="Code Agent 导出的 JSON/YAML 字段标定补丁路径")],
+    apply: Annotated[bool, typer.Option("--apply", help="确认写入字段字典（默认仅 dry-run 预览）")] = False,
+    workspace_dir: Annotated[Path | None, typer.Option("--workspace", help="工作区目录")] = None,
+) -> None:
+    """校验并导入由 Code Agent 从基带源码提取的字段字典补丁（code_ref / unit / scale）。"""
+    import yaml
+
+    settings = get_settings(workspace_dir=workspace_dir)
+    payload = yaml.safe_load(patch_file.read_text(encoding="utf-8"))
+    res = validate_and_apply_code_catalog_patch(
+        payload,
+        knowledge_dir=settings.resolved_knowledge_dir(),
+        dry_run=not apply,
+    )
+    typer.echo(json.dumps(res, indent=2, ensure_ascii=False))
+
+
+@app.command("eval")
+def cmd_eval(
+    output_dir: Annotated[Path | None, typer.Option("--output-dir", help="评测报告输出目录")] = None,
+    live_llm: Annotated[bool, typer.Option("--live-llm", help="使用实时模型执行与打分")] = False,
+) -> None:
+    """运行 24 条黄金评测集并输出三层防幻觉与轨迹效率量化基线报告。"""
+    from evals.run_eval import run_evaluation_suite
+
+    res = run_evaluation_suite(output_dir=output_dir, use_live_llm=live_llm)
+    typer.echo(json.dumps(res, indent=2, ensure_ascii=False))
 
 
 def main() -> None:

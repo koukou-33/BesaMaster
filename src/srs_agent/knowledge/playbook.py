@@ -140,7 +140,8 @@ def collect_available_evidence_tags(artifacts_dicts_or_models: list[Any]) -> set
                     tags.add(sub_key)
             off_bd = sdict.get("off_group_breakdown")
             if isinstance(off_bd, dict) and (
-                off_bd.get("feature_rules_applied") is not None
+                off_bd.get("breakdown_mode") is not None
+                or off_bd.get("feature_rules_applied") is not None
                 or off_bd.get("total_false_records", 0) == 0
                 or len(off_bd.get("reasons", [])) > 0
             ):

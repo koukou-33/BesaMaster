@@ -272,11 +272,19 @@ def analyze_metric_coupling(
     tier3_explanation = "No deterministic principle rule triggered; deferring causal judgment."
 
     for pr in cat.concepts.get("principle_relations", []):
-        if spec_x.physical_role == pr["when_role_x"] and spec_y.physical_role == pr["expect_role_y"]:
+        # 支持 (X, Y) 与 (Y, X) 双向对称匹配第一性原理角色对
+        orientations = [
+            (spec_x, spec_y, delta_x, delta_y),
+            (spec_y, spec_x, delta_y, delta_x),
+        ]
+        matched_here = False
+        for sx, sy, dx, dy in orientations:
+            if sx.physical_role != pr["when_role_x"] or sy.physical_role != pr["expect_role_y"]:
+                continue
             min_dx = float(pr.get("min_abs_delta_x", 1.0))
             x_dir = pr["x_direction"]
-            x_triggered = (x_dir == "up" and delta_x >= min_dx) or (
-                x_dir == "down" and delta_x <= -min_dx
+            x_triggered = (x_dir == "up" and dx >= min_dx) or (
+                x_dir == "down" and dx <= -min_dx
             )
             if not x_triggered:
                 continue
@@ -295,15 +303,18 @@ def analyze_metric_coupling(
 
             tier3_matched_rule = pr["id"]
             exp_y = pr["expected_y_direction"]
-            if (exp_y == "up" and delta_y > 0.2) or (exp_y == "down" and delta_y < -0.2):
+            if (exp_y == "up" and dy > 0.2) or (exp_y == "down" and dy < -0.2):
                 tier3_status = "CONSISTENT_WITH_PRINCIPLE"
-                tier3_explanation = f"Matches first-principle '{pr['summary']}' (Δx={delta_x:+.2f}, Δy={delta_y:+.2f})."
-            elif (exp_y == "up" and delta_y < -0.5) or (exp_y == "down" and delta_y > 0.5):
+                tier3_explanation = f"Matches first-principle '{pr['summary']}' (Δcause={dx:+.2f}, Δeffect={dy:+.2f})."
+            elif (exp_y == "up" and dy < -0.5) or (exp_y == "down" and dy > 0.5):
                 tier3_status = "PRINCIPLE_CONFLICT"
                 tier3_explanation = (
-                    f"Violates first-principle '{pr['summary']}': observed Δx={delta_x:+.2f} "
-                    f"but reverse Δy={delta_y:+.2f}; recommend Code Agent handoff."
+                    f"Violates first-principle '{pr['summary']}': observed Δcause={dx:+.2f} "
+                    f"but reverse Δeffect={dy:+.2f}; recommend Code Agent handoff."
                 )
+            matched_here = True
+            break
+        if matched_here:
             break
 
     if tier3_matched_rule is None:
