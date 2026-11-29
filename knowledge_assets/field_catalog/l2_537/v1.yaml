@@ -1,0 +1,8 @@
+# 存放路径：knowledge_assets/field_catalog/l2_537/v1.yaml
+# 职责：预留 Phase 5 接入 L2 537 调度跟踪字段字典扩展位（骨架占位）
+
+schema_version: field_catalog.v1
+source_type: l2_537
+format_version: v1
+status: reserved_placeholder
+fields: {}

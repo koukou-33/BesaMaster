@@ -1,0 +1,320 @@
+"""Typer CLI 入口：覆盖 Phase 1 全量确定性命令（ingest / inspect / ab / changepoints / subgroups / coupling / activation / windows / explain / sql）。"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Annotated
+
+import typer
+
+from srs_agent import __version__
+from srs_agent.config import get_settings
+from srs_agent.data.etl_srs import ingest_srs_csv
+from srs_agent.data.workspace import Workspace, make_run_mount
+from srs_agent.schemas import ArmType, ScopeFilter, ToolArtifact
+from srs_agent.tools import (
+    analyze_ab_comparison,
+    analyze_metric_coupling,
+    analyze_nonzero_activation,
+    detect_change_points,
+    explain_result,
+    inspect_datasets_and_schema,
+    query_windows,
+    run_safe_sql,
+    scan_subgroup_divergence,
+)
+
+app = typer.Typer(
+    name="srs-agent",
+    help="5G NR SRS 基带智能诊断 Agent 系统（v4.5）命令行工具",
+    no_args_is_help=True,
+)
+
+
+def _parse_slot_range(slot_range: str | None) -> tuple[int, int] | None:
+    if not slot_range:
+        return None
+    parts = slot_range.strip().split(":")
+    if len(parts) != 2:
+        raise typer.BadParameter("slot-range must follow '<start>:<end>' half-open format.")
+    s, e = int(parts[0]), int(parts[1])
+    if e <= s:
+        raise typer.BadParameter("slot-range end must be strictly greater than start.")
+    return (s, e)
+
+
+def _build_scope(
+    cell: int | None = None,
+    cell_key: str | None = None,
+    crnti: int | None = None,
+    segment_id: str | None = None,
+    resource_id: int | None = None,
+    domain_id: str | None = None,
+    slot_range: str | None = None,
+) -> ScopeFilter:
+    return ScopeFilter(
+        logic_cell_ids=[cell] if cell is not None else None,
+        cell_keys=[cell_key] if cell_key else None,
+        crntis=[crnti] if crnti is not None else None,
+        segment_ids=[segment_id] if segment_id else None,
+        resource_ids=[resource_id] if resource_id is not None else None,
+        domain_id=domain_id,
+        slot_range=_parse_slot_range(slot_range),
+    )
+
+
+def _emit_artifact(artifact: ToolArtifact, as_json: bool) -> None:
+    if as_json:
+        typer.echo(artifact.model_dump_json(indent=2))
+        return
+    typer.echo(
+        f"[{artifact.tool_name}] artifact_id={artifact.artifact_id} | "
+        f"coverage={artifact.coverage_status} | rows={artifact.row_count}"
+    )
+    if artifact.chart_html_path:
+        typer.echo(f"  chart_html : {artifact.chart_html_path}")
+    if artifact.parquet_path:
+        typer.echo(f"  parquet    : {artifact.parquet_path}")
+    if artifact.limitations:
+        for lim in artifact.limitations:
+            typer.echo(f"  limitation : {lim}")
+    typer.echo(json.dumps(artifact.summary_dict, indent=2, ensure_ascii=False))
+
+
+@app.command("version")
+def cmd_version() -> None:
+    """显示当前系统版本号。"""
+    typer.echo(f"srs-agent {__version__}")
+
+
+@app.command("ingest")
+def cmd_ingest(
+    csv_paths: Annotated[list[Path], typer.Argument(help="待导入的一份或多份 NR_SRS CSV 路径")],
+    run: Annotated[str, typer.Option("--run", help="目标轮次 ID")],
+    experiment: Annotated[str, typer.Option("--experiment", help="所属实验 ID")] = "default_exp",
+    arm: Annotated[ArmType, typer.Option("--arm", help="实验分组：SINGLE/A/B/BATCH")] = "SINGLE",
+    repetition: Annotated[int, typer.Option("--repetition", help="同组重复轮次序号")] = 1,
+    encoding: Annotated[str | None, typer.Option("--encoding", help="显式指定 CSV 编码")] = None,
+    workspace_dir: Annotated[Path | None, typer.Option("--workspace", help="工作区目录")] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="输出纯 JSON")] = False,
+) -> None:
+    """流式导入 4,186 列 NR_SRS CSV，执行 TLV 去重、全空列裁剪、流控清洗与有序 Parquet 落盘。"""
+    ws = Workspace(get_settings(workspace_dir=workspace_dir))
+    mount = make_run_mount(run_id=run, experiment_id=experiment, arm=arm, repetition=repetition)
+    summaries = []
+    for p in csv_paths:
+        res = ingest_srs_csv(p, run_mount=mount, workspace=ws, explicit_encoding=encoding)
+        summaries.append(res.__dict__)
+    if as_json:
+        typer.echo(json.dumps(summaries, indent=2, ensure_ascii=False))
+    else:
+        for s in summaries:
+            typer.echo(
+                f"[ingest] run={s['run_id']} file_id={s['file_id']} "
+                f"rows={s['valid_rows']}/{s['total_rows']} (flow_dropped={s['flow_dropped_rows']}) "
+                f"kept_cols={s['kept_main_columns']} dropped_null_cols={s['dropped_null_columns']} "
+                f"arrays={s['kept_array_families']} align={s['align_status']} coverage={s['coverage_status']}"
+            )
+
+
+@app.command("inspect")
+def cmd_inspect(
+    run: Annotated[list[str] | None, typer.Option("--run", help="筛选指定 run_id")] = None,
+    show_dropped: Annotated[bool, typer.Option("--show-dropped", help="包含被裁剪全空列清单")] = False,
+    workspace_dir: Annotated[Path | None, typer.Option("--workspace", help="工作区目录")] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="输出纯 JSON")] = False,
+) -> None:
+    """查看已挂载数据集、时钟对齐状态、覆盖窗口与非空业务字段字典。"""
+    ws = Workspace(get_settings(workspace_dir=workspace_dir))
+    art = inspect_datasets_and_schema(ws, run_ids=run, include_dropped_columns=show_dropped)
+    _emit_artifact(art, as_json)
+
+
+@app.command("ab")
+def cmd_ab(
+    run_a: Annotated[list[str], typer.Option("--run-a", help="A 组 run_id（可重复传多个）")],
+    run_b: Annotated[list[str], typer.Option("--run-b", help="B 组 run_id（可重复传多个）")],
+    metric: Annotated[str, typer.Option("--metric", help="目标指标列名或中文别名")],
+    stratify_by: Annotated[str, typer.Option("--stratify-by", help="分层指标")] = "usrRsrp",
+    bin_width: Annotated[float, typer.Option("--bin-width", help="分层桶宽")] = 5.0,
+    cell: Annotated[int | None, typer.Option("--cell", help="按 logicCellId 筛选")] = None,
+    crnti: Annotated[int | None, typer.Option("--crnti", help="按 crnti 筛选")] = None,
+    workspace_dir: Annotated[Path | None, typer.Option("--workspace", help="工作区目录")] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="输出纯 JSON")] = False,
+) -> None:
+    """非同期 A/B 测试对比分析（含混杂体检、RSRP 共同支持域分层与 WebGL HTML 图）。"""
+    ws = Workspace(get_settings(workspace_dir=workspace_dir))
+    scope = _build_scope(cell=cell, crnti=crnti)
+    art = analyze_ab_comparison(
+        ws,
+        run_ids_a=run_a,
+        run_ids_b=run_b,
+        metric=metric,
+        scope=scope,
+        stratify_metric=stratify_by,
+        bin_width=bin_width,
+    )
+    _emit_artifact(art, as_json)
+
+
+@app.command("changepoints")
+def cmd_changepoints(
+    run: Annotated[str, typer.Option("--run", help="目标 run_id")],
+    metric: Annotated[str, typer.Option("--metric", help="目标指标名或别名")],
+    cell: Annotated[int | None, typer.Option("--cell", help="按 logicCellId 筛选")] = None,
+    crnti: Annotated[int | None, typer.Option("--crnti", help="按 crnti 筛选")] = None,
+    resource_id: Annotated[int | None, typer.Option("--resource-id", help="按 resourceId 筛选")] = None,
+    slot_range: Annotated[str | None, typer.Option("--slot-range", help="start:end 区间")] = None,
+    workspace_dir: Annotated[Path | None, typer.Option("--workspace", help="工作区目录")] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="输出纯 JSON")] = False,
+) -> None:
+    """按 data_level 分线扫描突变点，生成全量 WebGL HTML 交互图与 6 维波形特征摘要。"""
+    ws = Workspace(get_settings(workspace_dir=workspace_dir))
+    scope = _build_scope(cell=cell, crnti=crnti, resource_id=resource_id, slot_range=slot_range)
+    art = detect_change_points(ws, run_id=run, metric=metric, scope=scope)
+    _emit_artifact(art, as_json)
+
+
+@app.command("subgroups")
+def cmd_subgroups(
+    metric: Annotated[str, typer.Option("--metric", help="目标指标名")],
+    run_a: Annotated[list[str] | None, typer.Option("--run-a", help="A 组 run_id")] = None,
+    run_b: Annotated[list[str] | None, typer.Option("--run-b", help="B 组 run_id")] = None,
+    run: Annotated[str | None, typer.Option("--run", help="单轮前后对比的 run_id")] = None,
+    split_slot: Annotated[int | None, typer.Option("--split-slot", help="前后切分 radio_slot")] = None,
+    min_samples: Annotated[int, typer.Option("--min-samples", help="子群单侧最小样本数")] = 10,
+    cell: Annotated[int | None, typer.Option("--cell", help="按 logicCellId 筛选")] = None,
+    workspace_dir: Annotated[Path | None, typer.Option("--workspace", help="工作区目录")] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="输出纯 JSON")] = False,
+) -> None:
+    """多维细分差异扫描：自动定位整体均值掩盖下的局部异常子群（a2 vs b2）。"""
+    ws = Workspace(get_settings(workspace_dir=workspace_dir))
+    scope = _build_scope(cell=cell)
+    art = scan_subgroup_divergence(
+        ws,
+        metric=metric,
+        run_ids_a=run_a,
+        run_ids_b=run_b,
+        run_id=run,
+        split_slot=split_slot,
+        scope=scope,
+        min_samples=min_samples,
+    )
+    _emit_artifact(art, as_json)
+
+
+@app.command("coupling")
+def cmd_coupling(
+    run: Annotated[str, typer.Option("--run", help="目标 run_id")],
+    metric_x: Annotated[str, typer.Option("--metric-x", help="指标 X（如 taValue / srsUeNiDb）")],
+    metric_y: Annotated[str, typer.Option("--metric-y", help="指标 Y（如 srsMaxTmDelay / preSinr）")],
+    third_metric: Annotated[list[str] | None, typer.Option("--third-metric", help="三角验证第三指标")] = None,
+    cell: Annotated[int | None, typer.Option("--cell", help="按 logicCellId 筛选")] = None,
+    crnti: Annotated[int | None, typer.Option("--crnti", help="按 crnti 筛选")] = None,
+    slot_range: Annotated[str | None, typer.Option("--slot-range", help="start:end 区间")] = None,
+    workspace_dir: Annotated[Path | None, typer.Option("--workspace", help="工作区目录")] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="输出纯 JSON")] = False,
+) -> None:
+    """单份数据内多指标联动分析与 3 级物理/统计预期标尺校验。"""
+    ws = Workspace(get_settings(workspace_dir=workspace_dir))
+    scope = _build_scope(cell=cell, crnti=crnti, slot_range=slot_range)
+    art = analyze_metric_coupling(
+        ws,
+        run_id=run,
+        metric_x=metric_x,
+        metric_y=metric_y,
+        third_metrics=third_metric,
+        scope=scope,
+    )
+    _emit_artifact(art, as_json)
+
+
+@app.command("activation")
+def cmd_activation(
+    run: Annotated[list[str], typer.Option("--run", help="一个或多个目标 run_id")],
+    metric: Annotated[str, typer.Option("--metric", help="目标指标名（如 codeUsrSpfFlag）")],
+    feature: Annotated[str | None, typer.Option("--feature", help="外挂特性拆解规则（如 spf）")] = None,
+    assumed_complete: Annotated[bool, typer.Option("--assumed-complete", help="显式按已观察完整处理")] = False,
+    cell: Annotated[int | None, typer.Option("--cell", help="按 logicCellId 筛选")] = None,
+    workspace_dir: Annotated[Path | None, typer.Option("--workspace", help="工作区目录")] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="输出纯 JSON")] = False,
+) -> None:
+    """指标非零占比 / 生效比例统计（条目级 + 轮发去重级 + 连接段级）及未生效原因拆解。"""
+    ws = Workspace(get_settings(workspace_dir=workspace_dir))
+    scope = _build_scope(cell=cell)
+    art = analyze_nonzero_activation(
+        ws,
+        run_ids=run,
+        metric=metric,
+        scope=scope,
+        feature_id=feature,
+        assumed_complete=assumed_complete,
+    )
+    _emit_artifact(art, as_json)
+
+
+@app.command("windows")
+def cmd_windows(
+    run: Annotated[str, typer.Option("--run", help="目标 run_id")],
+    metric: Annotated[str, typer.Option("--metric", help="目标指标名")],
+    window_slots: Annotated[int, typer.Option("--window-slots", help="左闭右开窗口步长")] = 2000,
+    cell: Annotated[int | None, typer.Option("--cell", help="按 logicCellId 筛选")] = None,
+    workspace_dir: Annotated[Path | None, typer.Option("--workspace", help="工作区目录")] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="输出纯 JSON")] = False,
+) -> None:
+    """按固定左闭右开 radio_slot 窗口输出序列统计与覆盖状态。"""
+    ws = Workspace(get_settings(workspace_dir=workspace_dir))
+    scope = _build_scope(cell=cell)
+    art = query_windows(ws, run_id=run, metric=metric, window_slots=window_slots, scope=scope)
+    _emit_artifact(art, as_json)
+
+
+@app.command("explain")
+def cmd_explain(
+    record_id: Annotated[int | None, typer.Option("--record-id", help="精确记录主键 record_id")] = None,
+    artifact: Annotated[str | None, typer.Option("--artifact", help="关联产物 ID")] = None,
+    run: Annotated[str | None, typer.Option("--run", help="关联 run_id")] = None,
+    slot_range: Annotated[str | None, typer.Option("--slot-range", help="框选区间 start:end")] = None,
+    role: Annotated[str | None, typer.Option("--role", help="产物角色（如 top_outliers）")] = None,
+    limit: Annotated[int, typer.Option("--limit", help="最大返回条数")] = 5,
+    context_rows: Annotated[int, typer.Option("--context-rows", help="前后上下文帧数")] = 3,
+    include_empty: Annotated[bool, typer.Option("--include-empty", help="包含值为 NULL 的保留列")] = False,
+    workspace_dir: Annotated[Path | None, typer.Option("--workspace", help="工作区目录")] = None,
+) -> None:
+    """毫秒级回查原始宽表记录、长数组预览与前后上下文。"""
+    ws = Workspace(get_settings(workspace_dir=workspace_dir))
+    res = explain_result(
+        ws,
+        record_id=record_id,
+        artifact_id=artifact,
+        run_id=run,
+        slot_range=_parse_slot_range(slot_range),
+        role=role,
+        limit=limit,
+        context_rows=context_rows,
+        include_empty=include_empty,
+    )
+    typer.echo(json.dumps(res, indent=2, ensure_ascii=False))
+
+
+@app.command("sql")
+def cmd_sql(
+    query: Annotated[str, typer.Argument(help="只读探索 SELECT 语句（仅限安全视图）")],
+    run: Annotated[list[str] | None, typer.Option("--run", help="限定挂载 run_id")] = None,
+    max_rows: Annotated[int, typer.Option("--max-rows", help="最大返回行数")] = 100,
+    workspace_dir: Annotated[Path | None, typer.Option("--workspace", help="工作区目录")] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="输出纯 JSON")] = False,
+) -> None:
+    """在只读安全视图上执行经 sqlglot AST 审计的 SQL 查询。"""
+    ws = Workspace(get_settings(workspace_dir=workspace_dir))
+    art = run_safe_sql(ws, sql=query, run_ids=run, max_rows=max_rows)
+    _emit_artifact(art, as_json)
+
+
+def main() -> None:
+    app()
+
+
+if __name__ == "__main__":
+    main()

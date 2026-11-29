@@ -1,0 +1,42 @@
+# 存放路径：knowledge_assets/features/spf_rules.yaml
+# 职责：SPF 特性生效条件与未生效原因分层拆解规则
+
+schema_version: feature_rules.v1
+feature_id: spf
+source_type: l1_srs
+name: SRS SPF 特性生效拆解规则
+target_field: codeUsrSpfFlag
+active_value: 1
+
+# 按优先级互斥归因未生效（target_field == 0）记录；全部满足仍为 0 的归入 residual_unexplained
+prerequisite_chain:
+  - rule_id: cell_spf_switch_off
+    field: srsSpfSwitch
+    op: "=="
+    value: 1
+    optional_if_missing: true
+    reason_zh: "小区 SPF 总开关关闭 (srsSpfSwitch != 1)"
+  - rule_id: user_spf_switch_off
+    field: codeUsrSpfSw
+    op: "=="
+    value: 1
+    optional_if_missing: true
+    reason_zh: "用户级 SPF 开关关闭 (codeUsrSpfSw != 1)"
+  - rule_id: spf_freq_en_off
+    field: spfFreqEnFlag
+    op: "=="
+    value: 1
+    optional_if_missing: true
+    reason_zh: "SPF 频域使能未开启 (spfFreqEnFlag != 1)"
+  - rule_id: presinr_below_hist_thd
+    field: preSinr
+    op: ">="
+    compare_field: spfPreSinrThd
+    optional_if_missing: true
+    reason_zh: "预估 SINR 未达 SPF 历史门限 (preSinr < spfPreSinrThd)"
+  - rule_id: presinr_below_3d4d_thd
+    field: preSinr
+    op: ">="
+    compare_field: spfPreSinr3D4DThd
+    optional_if_missing: true
+    reason_zh: "预估 SINR 未达 SPF 3D/4D 门限 (preSinr < spfPreSinr3D4DThd)"

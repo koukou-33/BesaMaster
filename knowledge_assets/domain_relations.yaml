@@ -1,0 +1,51 @@
+# 存放路径：knowledge_assets/domain_relations.yaml
+# 职责：无线先验联动规则与物理硬边界
+
+schema_version: domain_relations.v1
+
+hard_physical_bounds:
+  - id: ta_equivalent_radial_speed
+    source_type: l1_srs
+    field: taValue
+    scs_khz: 30
+    ta_step_meters: 39.0625
+    max_radial_speed_kmh: 500.0
+    min_delta_slots: 1
+    requires_confirmed_scale: true
+    description: >
+      30kHz 子载波间隔下 1 TA 步长约合 39.06m。若短时间内 TA 跳变折算径向速度超过 500 km/h，
+      直接判定为非物理移动跳变（定时估计异常或多径抓错径）。当字典中 scale 为 null 时不强算车速。
+
+coupling_rules:
+  - id: ta_delay_spread_sync
+    source_type: l1_srs
+    metric_x: taValue
+    metric_y: srsMaxTmDelay
+    third_metrics: ["usrRsrp", "preSinr"]
+    expected_relation: positive_or_step_sync
+    min_abs_spearman: 0.4
+    description: "传播距离拉远或多径主径跳变时 TA 与最大时延扩展 DS 常同步变化；若同步突变而 RSRP 平稳，重点怀疑多径定时窗跳变。"
+  - id: ni_presinr_inverse
+    source_type: l1_srs
+    metric_x: srsUeNiDb
+    metric_y: preSinr
+    third_metrics: ["usrRsrp", "ueLayerNum", "instBfSinrGain[0]"]
+    expected_relation: negative
+    min_abs_spearman: 0.4
+    description: "在有用信号 usrRsrp 基本稳定时，底噪干扰 srsUeNiDb 抬升应导致预估 preSinr 同步下降。"
+  - id: rsrp_presinr_positive
+    source_type: l1_srs
+    metric_x: usrRsrp
+    metric_y: preSinr
+    third_metrics: ["srsUeNiDb", "taValue"]
+    expected_relation: positive
+    min_abs_spearman: 0.4
+    description: "在底噪干扰 srsUeNiDb 基本稳定时，信号强度 usrRsrp 上升应带来预估 preSinr 同步上升。"
+  - id: presinr_bfgain_positive
+    source_type: l1_srs
+    metric_x: preSinr
+    metric_y: "instBfSinrGain[0]"
+    third_metrics: ["srsUeNiDb", "ueLayerNum"]
+    expected_relation: positive
+    min_abs_spearman: 0.3
+    description: "信道 SINR 劣化时，波束赋形权值估计质量下降，瞬时 BF SINR 增益通常同步回落。"

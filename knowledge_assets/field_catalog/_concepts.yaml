@@ -1,0 +1,112 @@
+# 存放路径：knowledge_assets/field_catalog/_concepts.yaml
+# 职责：公共物理角色定义、第一性原理因果图与 8 个统一系统坐标列契约
+
+schema_version: concepts.v1
+
+system_coordinates:
+  - name: record_id
+    dtype: int64
+    description: 全局唯一确定性记录主键（高 32 位为文件序号，低 32 位为原始文件数据行号）
+  - name: run_id
+    dtype: string
+    description: 所属测试轮次标识
+  - name: file_id
+    dtype: string
+    description: 所属源文件唯一标识
+  - name: file_row_id
+    dtype: int64
+    description: 源文件内 1-based 逻辑数据行号（不含表头）
+  - name: domain_id
+    dtype: string
+    description: 连续时钟域标识（时钟重置或跨分片无法校准时切分新域）
+  - name: radio_slot
+    dtype: int64
+    description: 统一展开无线时隙号（30kHz 下每 slot = 500us，20480 slots = 10.24s）
+  - name: cell_key
+    dtype: string
+    description: 小区唯一组合键（如 cell_{logicCellId}_{l2PhyCellInst}）
+  - name: segment_id
+    dtype: string
+    description: 用户连续在线连接段标识（同域同小区同 CRNTI 按最大缺口阈值切分）
+
+physical_roles:
+  TIME_COORD:
+    zh_name: 时间坐标
+    description: 帧号、子帧号、时隙号、TTI 计数与墙钟采集时间
+  IDENTITY:
+    zh_name: 实体身份
+    description: 小区、物理小区实例、用户 C-RNTI 与任务用户计数
+  FREQ_RESOURCE:
+    zh_name: 时频与空口资源
+    description: RB 起始/长度、轮发资源 ID、配置资源数与天线位图
+  LAYER_COUNT:
+    zh_name: 空间流数
+    description: 用户有效传输层数/流数（如 1/2/4/8 流）
+  PROPAGATION_DELAY:
+    zh_name: 传播时延
+    description: 时间提前量 TA 与到达时间测量
+  SINR:
+    zh_name: 信干噪比
+    description: 预估或后验 SINR（dB）
+  SIGNAL_POWER:
+    zh_name: 有用信号功率
+    description: 用户/端口/通道/波束级 RSRP（dBm，支持线性功率均值）
+  INTERFERENCE_NOISE:
+    zh_name: 干扰与底噪
+    description: 用户/小区/天线/波束级底噪干扰 NI（dBm，支持线性功率均值）
+  CHANNEL_DISPERSION:
+    zh_name: 信道色散与动态
+    description: 最大时延扩展 DS、莱斯 K 因子与多普勒等级
+  BF_GAIN:
+    zh_name: 波束赋形增益
+    description: 瞬时波束赋形 SINR 增益及分子分母分量
+  THRESHOLD:
+    zh_name: 算法门限
+    description: 特性准入或切换门限参数
+  FEATURE_SWITCH:
+    zh_name: 特性配置开关
+    description: 小区级或用户级算法使能开关
+  FEATURE_FLAG:
+    zh_name: 特性运行状态标志
+    description: 算法实际激活标志、DTX 状态或模型枚举
+  DIAGNOSTIC_ARRAY:
+    zh_name: 高维诊断数组
+    description: 天线/波束/RB/PDP 级细粒度向量（折叠存入附表）
+
+principle_relations:
+  - id: signal_up_noise_stable_sinr_up
+    when_role_x: SIGNAL_POWER
+    x_direction: up
+    min_abs_delta_x: 1.0
+    control_role: INTERFERENCE_NOISE
+    max_abs_delta_control: 1.5
+    expect_role_y: SINR
+    expected_y_direction: up
+    summary: "SIGNAL_POWER ↑ & INTERFERENCE_NOISE ≈ -> SINR ↑"
+  - id: signal_down_noise_stable_sinr_down
+    when_role_x: SIGNAL_POWER
+    x_direction: down
+    min_abs_delta_x: 1.0
+    control_role: INTERFERENCE_NOISE
+    max_abs_delta_control: 1.5
+    expect_role_y: SINR
+    expected_y_direction: down
+    summary: "SIGNAL_POWER ↓ & INTERFERENCE_NOISE ≈ -> SINR ↓"
+  - id: noise_up_signal_stable_sinr_down
+    when_role_x: INTERFERENCE_NOISE
+    x_direction: up
+    min_abs_delta_x: 1.0
+    control_role: SIGNAL_POWER
+    max_abs_delta_control: 1.5
+    expect_role_y: SINR
+    expected_y_direction: down
+    summary: "INTERFERENCE_NOISE ↑ & SIGNAL_POWER ≈ -> SINR ↓"
+  - id: noise_down_signal_stable_sinr_up
+    when_role_x: INTERFERENCE_NOISE
+    x_direction: down
+    min_abs_delta_x: 1.0
+    control_role: SIGNAL_POWER
+    max_abs_delta_control: 1.5
+    expect_role_y: SINR
+    expected_y_direction: up
+    summary: "INTERFERENCE_NOISE ↓ & SIGNAL_POWER ≈ -> SINR ↑"

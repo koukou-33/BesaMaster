@@ -1,0 +1,8 @@
+# 存放路径：knowledge_assets/playbooks/ab_comparison.yaml
+# 职责：非同期 A/B 测试对比分析声明式诊断剧本（骨架占位）
+
+playbook_id: ab_comparison
+name: 非同期 A/B 测试对比分析
+primary_grain: segment_window
+required_evidence: []
+conditional_evidence: []

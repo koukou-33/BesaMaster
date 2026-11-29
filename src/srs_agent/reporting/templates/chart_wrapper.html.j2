@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{{ title }}</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --btn: #0284c7;
+      --btn-hover: #0369a1;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 12px 16px 16px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    .header-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 8px;
+      flex-wrap: wrap;
+    }
+    .header-title {
+      font-size: 16px;
+      font-weight: 600;
+    }
+    .header-meta {
+      font-size: 12px;
+      color: var(--muted);
+    }
+    #chart-root {
+      width: 100%;
+      height: 68vh;
+      min-height: 460px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .trace-panels {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      margin-top: 10px;
+    }
+    @media (max-width: 960px) {
+      .trace-panels { grid-template-columns: 1fr; }
+    }
+    .trace-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 14px;
+      font-size: 13px;
+    }
+    .trace-card h4 {
+      margin: 0 0 6px;
+      font-size: 13px;
+      color: var(--accent);
+    }
+    .cmd-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 6px;
+    }
+    .cmd-box {
+      flex: 1;
+      background: #0b1120;
+      border: 1px solid var(--border);
+      color: #e2e8f0;
+      padding: 6px 8px;
+      border-radius: 4px;
+      font-family: Consolas, Monaco, monospace;
+      font-size: 12px;
+      overflow-x: auto;
+      white-space: nowrap;
+    }
+    button.act-btn {
+      background: var(--btn);
+      color: #fff;
+      border: none;
+      border-radius: 4px;
+      padding: 6px 10px;
+      font-size: 12px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    button.act-btn:hover { background: var(--btn-hover); }
+  </style>
+</head>
+<body>
+  <div class="header-bar">
+    <div class="header-title">{{ title }}</div>
+    <div class="header-meta">
+      artifact_id: <strong>{{ artifact_id }}</strong> |
+      总原始点数: <strong>{{ total_points }}</strong>（无降采样 WebGL Scattergl） |
+      分线粒度: <strong>{{ split_policy }}</strong>
+    </div>
+  </div>
+
+  <div id="chart-root">{{ plotly_div_html | safe }}</div>
+
+  <div class="trace-panels">
+    <div class="trace-card">
+      <h4>单击数据点溯源栏（O(1) 原始宽表回查）</h4>
+      <div id="click-info">点击图上任意数据点查看源文件行号与生成回查命令…</div>
+      <div class="cmd-row">
+        <code id="click-cmd" class="cmd-box">srs-agent explain --artifact {{ artifact_id }} --record-id &lt;点击数据点&gt;</code>
+        <button class="act-btn" onclick="copyText('click-cmd', this)">一键复制</button>
+      </div>
+    </div>
+
+    <div class="trace-card">
+      <h4>鼠标框选区间栏（右上工具栏切换 Box Select 框选 a2 / b2 区间）</h4>
+      <div id="box-info">使用工具栏 Box Select 框选一段波形自动提取左闭右开 radio_slot 区间…</div>
+      <div class="cmd-row">
+        <code id="box-cmd" class="cmd-box">srs-agent explain --artifact {{ artifact_id }} --slot-range &lt;start:end&gt;</code>
+        <button class="act-btn" onclick="copyText('box-cmd', this)">一键复制</button>
+        <button class="act-btn" onclick="exportSelectionJson()">导出选区 JSON</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const ARTIFACT_ID = {{ artifact_id_json | safe }};
+    const RUN_IDS = {{ run_ids_json | safe }};
+    const METRIC_NAME = {{ metric_json | safe }};
+    const FILE_MAP = {{ file_map_json | safe }};
+    let lastSelectionPayload = null;
+
+    function copyText(elemId, btn) {
+      const txt = document.getElementById(elemId).textContent;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(txt);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = txt;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      const orig = btn.textContent;
+      btn.textContent = "已复制!";
+      setTimeout(() => { btn.textContent = orig; }, 1200);
+    }
+
+    function exportSelectionJson() {
+      if (!lastSelectionPayload) {
+        alert("请先在图表中使用 Box Select 框选至少一个数据点。");
+        return;
+      }
+      const blob = new Blob([JSON.stringify(lastSelectionPayload, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = ARTIFACT_ID + "_selection.json";
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    window.addEventListener("DOMContentLoaded", function () {
+      const plotDiv = document.querySelector("#chart-root .plotly-graph-div");
+      if (!plotDiv) return;
+
+      plotDiv.on("plotly_click", function (ev) {
+        if (!ev || !ev.points || !ev.points.length) return;
+        const pt = ev.points[0];
+        const cd = pt.customdata;
+        if (!cd || cd.length < 4) return;
+        const recordId = cd[0];
+        const fileIdx = cd[1];
+        const fileRow = cd[2];
+        const radioSlot = cd[3];
+        const fileName = FILE_MAP[String(fileIdx)] || ("file_" + fileIdx);
+        document.getElementById("click-info").textContent =
+          "已选中点：record_id=" + recordId + " | radio_slot=" + radioSlot +
+          " | 源文件=" + fileName + ":第 " + fileRow + " 行 | 值=" + pt.y;
+        document.getElementById("click-cmd").textContent =
+          "srs-agent explain --artifact " + ARTIFACT_ID + " --record-id " + recordId;
+      });
+
+      plotDiv.on("plotly_selected", function (ev) {
+        if (!ev || !ev.points || !ev.points.length) return;
+        let minSlot = Infinity;
+        let maxSlot = -Infinity;
+        const recIds = [];
+        for (const pt of ev.points) {
+          const cd = pt.customdata;
+          if (!cd || cd.length < 4) continue;
+          recIds.push(cd[0]);
+          const s = cd[3];
+          if (s < minSlot) minSlot = s;
+          if (s > maxSlot) maxSlot = s;
+        }
+        if (!recIds.length) return;
+        const endHalfOpen = maxSlot + 1;
+        const durSec = ((endHalfOpen - minSlot) / 2000.0).toFixed(3);
+        document.getElementById("box-info").textContent =
+          "已框选区间：radio_slot [" + minSlot + ", " + endHalfOpen + ")（约 " + durSec +
+          " 秒，共 " + recIds.length + " 个原始点）";
+        const runFlag = RUN_IDS.length ? (" --run " + RUN_IDS[0]) : "";
+        document.getElementById("box-cmd").textContent =
+          "srs-agent explain --artifact " + ARTIFACT_ID + runFlag + " --slot-range " + minSlot + ":" + endHalfOpen;
+
+        lastSelectionPayload = {
+          schema: "srs-selection.v1",
+          artifact_id: ARTIFACT_ID,
+          runs: RUN_IDS,
+          metric: METRIC_NAME,
+          slot_range_half_open: [minSlot, endHalfOpen],
+          point_count: recIds.length,
+          record_ids: recIds
+        };
+        if (window.parent && window.parent !== window) {
+          window.parent.postMessage({ type: "srs_box_selection", payload: lastSelectionPayload }, "*");
+        }
+      });
+    });
+  </script>
+</body>
+</html>

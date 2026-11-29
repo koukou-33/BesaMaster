@@ -1,0 +1,8 @@
+# 存放路径：knowledge_assets/playbooks/change_point.yaml
+# 职责：连续测试数据突变检测与波形对比声明式诊断剧本（骨架占位）
+
+playbook_id: change_point
+name: 连续数据突变检测与波形对比
+primary_grain: change_point
+required_evidence: []
+conditional_evidence: []

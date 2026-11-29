@@ -1,0 +1,8 @@
+# 存放路径：knowledge_assets/playbooks/nonzero_activation.yaml
+# 职责：多份数据指标非零占比 / 特性生效比例分析声明式诊断剧本（骨架占位）
+
+playbook_id: nonzero_activation
+name: 指标非零占比与生效比例分析
+primary_grain: segment
+required_evidence: []
+conditional_evidence: []

@@ -1,0 +1,38 @@
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Runtime workspace storage (parquet / sqlite / artifacts / logs)
+/workspace_storage/
+/local_data/
+*.duckdb
+*.duckdb.wal
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+
+# Raw CSVs (keep authorized sample only)
+/NR_SRS*.csv
+!/NR_SRS_05-26_17-22-05.csv
+
+# Editor and OS files
+.idea/
+.vscode/
+Thumbs.db
+.DS_Store

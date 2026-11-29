@@ -1,0 +1,500 @@
+# 存放路径：knowledge_assets/field_catalog/l1_srs/v1.yaml
+# 职责：基于实测 4,186 列 NR_SRS_headers.csv 的 L1 SRS 权威字段字典与 ETL 解析契约
+# 说明：unit 标为 raw、scale 为 null 的字段表示尚待 Code Agent 或开发者结合基带源码确认，运行时严禁自动换算
+
+schema_version: field_catalog.v1
+source_type: l1_srs
+format_version: v1
+encoding: utf-8-sig
+total_columns: 4186
+
+# 1. 4 个 TLV 区段划分（基于实测 uwTag1 / tag 位置）
+tlv_segments:
+  - id: tlv0
+    name: 公共外层头
+    col_range: [0, 11]
+    default_prune_if_all_null: false
+  - id: tlv1
+    name: 主 SRS 测量与特性区
+    col_range: [12, 1575]
+    default_prune_if_all_null: true
+  - id: tlv2
+    name: LCS 定位与频域噪声区
+    col_range: [1576, 3285]
+    default_prune_if_all_null: true
+    note: "当前场景大多未启用，全量扫描确认全空后整片裁剪并在 column_profile_json 留痕"
+  - id: tlv3
+    name: PDP 时延功率谱区
+    col_range: [3286, 4185]
+    default_prune_if_all_null: true
+
+# 2. 同名重复列处理策略（header_norm.py 确定性执行）
+duplicate_column_policy:
+  default_rule: first_wins_suffix_rest   # 首次出现保留标准名，后续同名列加 TLV/重复块前缀隔离，绝不覆盖主字段
+  explicit_overrides:
+    - col_index: 1809
+      raw_name: slot
+      normalized_name: tlv2_slot
+      reason: "避开与主头 slotId(列11) 混淆"
+    - col_index: 1805
+      raw_name: preSinr
+      normalized_name: tlv2_preSinr
+      reason: "主 preSinr 固定取列 108"
+    - col_index: 1423
+      raw_name: srsSpfSwitch
+      normalized_name: tlv1_dup_srsSpfSwitch
+      reason: "主 srsSpfSwitch 固定取列 538"
+    - col_index: 1425
+      raw_name: spfPreSinrThd
+      normalized_name: tlv1_dup_spfPreSinrThd
+      reason: "主 spfPreSinrThd 固定取列 536"
+    - col_index: 1428
+      raw_name: codeUsrSpfSw
+      normalized_name: tlv1_dup_codeUsrSpfSw
+      reason: "主 codeUsrSpfSw 固定取列 542"
+  repeated_struct_blocks:
+    - name: resa_block
+      occurrences: 2
+      col_ranges: [[1355, 1386], [1387, 1418]]
+      prefix_template: "resa{idx}_"
+    - name: lcs_channel_block
+      occurrences: 8
+      col_ranges: [[1669, 1804]]         # 每组 17 列 × 8 组 = 136 列
+      stride: 17
+      prefix_template: "lcs_ch{idx}_"
+
+# 3. 数组列族存储分层策略
+array_storage_policy:
+  short_array_max_len: 4                 # 长度 <= 4 保留展平列在 l1_srs_main.parquet
+  long_array_target: l1_srs_arrays       # 长度 > 4 且非空时折叠为原生 LIST<FLOAT> 写入附表
+
+# 4. 核心字段与数组族字典（精确对齐 NR_SRS_headers.csv 列号）
+# data_level 语义：
+#   cell     = 小区级（同小区同时刻跨 UE/资源共享，支持 BRACKET_EQUAL 补齐）
+#   ue       = 用户级（同用户轮发周期内跨 resourceId 应一致，冲突标 CROSS_RESOURCE_CONFLICT）
+#   resource = 资源级（单次 SRS 轮发资源独立测量，折线默认按 (segment_id, resourceId) 分线防假锯齿）
+#   stream   = 流级（按 ueLayerNum 解释）
+#   record   = 单次记录/任务级
+fields:
+  # --- A. 核心白名单（身份、时间、流控、轮发资源与流数，never_drop: true） ---
+  uwTtiCnt1:
+    col_index: 3
+    dtype: int64
+    physical_role: TIME_COORD
+    data_level: record
+    never_drop: true
+    flow_block_key: true
+    zh_name: TTI 块计数
+    unit: count
+    code_ref: null
+
+  uwDate:
+    col_index: 4
+    dtype: string
+    format: "%Y-%m-%d"
+    physical_role: TIME_COORD
+    data_level: record
+    never_drop: true
+    zh_name: 采集日期
+    unit: date
+    aliases: ["日期", "uwData"]
+    code_ref: null
+
+  uwTime:
+    col_index: 5
+    dtype: string
+    format: "%H:%M:%S"
+    physical_role: TIME_COORD
+    data_level: record
+    never_drop: true
+    zh_name: 采集时间
+    unit: time
+    code_ref: null
+
+  userNum:
+    col_index: 6
+    dtype: int32
+    physical_role: IDENTITY
+    data_level: record
+    never_drop: false
+    zh_name: 任务内码分用户数
+    unit: count
+    note: "仅代表当前任务码分用户数，不等同于整个 Slot 用户总数"
+    code_ref: null
+
+  logicCellId:
+    col_index: 7
+    dtype: int32
+    physical_role: IDENTITY
+    data_level: cell
+    never_drop: true
+    zh_name: 逻辑小区号
+    unit: id
+    aliases: ["小区", "小区号", "cell"]
+    code_ref: null
+
+  frmNum:
+    col_index: 9
+    dtype: int32
+    valid_range: [0, 1023]
+    physical_role: TIME_COORD
+    data_level: record
+    never_drop: true
+    zh_name: 无线帧号 SFN
+    unit: frame
+    code_ref: null
+
+  subFrmNum:
+    col_index: 10
+    dtype: int32
+    valid_range: [0, 9]
+    physical_role: TIME_COORD
+    data_level: record
+    never_drop: true
+    zh_name: 子帧号
+    unit: subframe
+    code_ref: null
+
+  slotId:
+    col_index: 11
+    dtype: int32
+    valid_range: [0, 1]
+    physical_role: TIME_COORD
+    data_level: record
+    never_drop: true
+    zh_name: 子帧内时隙号（30kHz）
+    unit: slot
+    code_ref: null
+
+  crnti:
+    col_index: 14
+    dtype: int32
+    physical_role: IDENTITY
+    data_level: ue
+    never_drop: true
+    flow_presence_key: true
+    zh_name: 用户 C-RNTI
+    unit: id
+    aliases: ["用户", "RNTI", "CRNTI"]
+    code_ref: null
+
+  l2PhyCellInst:
+    col_index: 16
+    dtype: int32
+    physical_role: IDENTITY
+    data_level: cell
+    never_drop: true
+    zh_name: 物理小区实例号
+    unit: id
+    aliases: ["phyCellInst"]
+    code_ref: null
+
+  freqUserRbStart:
+    col_index: 23
+    dtype: int32
+    physical_role: FREQ_RESOURCE
+    data_level: resource
+    never_drop: true
+    zh_name: 用户起始 RB
+    unit: rb
+    aliases: ["freqRbStart", "起始RB"]
+    code_ref: null
+
+  freqUserRbNum:
+    col_index: 24
+    dtype: int32
+    physical_role: FREQ_RESOURCE
+    data_level: resource
+    never_drop: true
+    zh_name: 用户占用 RB 数
+    unit: rb
+    aliases: ["freqRbNum", "RB数"]
+    code_ref: null
+
+  ueLayerNum:
+    col_index: 27
+    dtype: int32
+    allowed_values: [1, 2, 4, 8]
+    physical_role: LAYER_COUNT
+    data_level: ue
+    never_drop: true
+    zh_name: 用户有效流数
+    unit: count
+    aliases: ["流数", "层数"]
+    code_ref: null
+
+  resNum:
+    col_index: 40
+    dtype: int32
+    physical_role: FREQ_RESOURCE
+    data_level: ue
+    never_drop: false
+    zh_name: 用户配置的 SRS 轮发资源总数
+    unit: count
+    code_ref: null
+
+  resourceId:
+    col_index: 41
+    dtype: int32
+    physical_role: FREQ_RESOURCE
+    data_level: resource
+    never_drop: true
+    zh_name: SRS 轮发资源标识（折线分线与单资源定位核心键）
+    unit: id
+    aliases: ["资源ID", "SRS资源"]
+    code_ref: null
+
+  ueAntBitMap:
+    col_index: 42
+    dtype: int32
+    physical_role: FREQ_RESOURCE
+    data_level: resource
+    never_drop: false
+    zh_name: 当前资源对应的终端发射天线位图
+    unit: bitmap
+    code_ref: null
+
+  resourceDtxStatus:
+    col_index: 89
+    dtype: int8
+    physical_role: FEATURE_FLAG
+    data_level: resource
+    never_drop: false
+    zh_name: 当前 SRS 资源 DTX 状态
+    unit: flag
+    code_ref: null
+
+  # --- B. 核心射频与无线信道测量指标（单资源轮发实测，data_level: resource） ---
+  taValue:
+    col_index: 107
+    dtype: float32
+    physical_role: PROPAGATION_DELAY
+    data_level: resource
+    zh_name: 时间提前量 TA
+    unit: raw                            # 待结合基带源码确认精确步长/缩放
+    scale: null
+    aliases: ["TA", "时间提前量"]
+    code_ref: null
+
+  preSinr:
+    col_index: 108
+    dtype: float32
+    physical_role: SINR
+    data_level: resource
+    zh_name: 预估 SINR（主列）
+    unit: dB
+    aliases: ["SINR", "信干噪比"]
+    code_ref: null
+
+  usrRsrp:
+    col_index: 109
+    dtype: float32
+    physical_role: SIGNAL_POWER
+    data_level: resource
+    zh_name: 用户 SRS 资源 RSRP
+    unit: dBm
+    linear_power_mean: true              # 统计时同步输出 dBm 算术均值与线性功率均值
+    sentinel_values: [-32768, 65535]
+    extreme_bounds: {low: -160.0, high: -60.0}   # 越界保留在业务表并打 is_extreme_value 标
+    aliases: ["RSRP", "信号强度"]
+    code_ref: null
+
+  srsUeNiDb:
+    col_index: 110
+    dtype: float32
+    physical_role: INTERFERENCE_NOISE
+    data_level: resource
+    zh_name: 用户 SRS 资源底噪干扰 NI
+    unit: dBm
+    linear_power_mean: true
+    sentinel_values: [-32768, 65535]
+    extreme_bounds: {low: -130.0, high: -80.0}
+    aliases: ["NI", "底噪", "干扰"]
+    code_ref: null
+
+  kFactor:
+    col_index: 106
+    dtype: float32
+    physical_role: CHANNEL_DISPERSION
+    data_level: resource
+    zh_name: 莱斯 K 因子
+    unit: raw
+    scale: null
+    code_ref: null
+
+  srsMaxTmDelay:
+    col_index: 494
+    dtype: float32
+    physical_role: CHANNEL_DISPERSION
+    data_level: resource
+    zh_name: SRS 最大时延扩展
+    unit: raw
+    scale: null
+    aliases: ["DS", "时延扩展", "最大时延"]
+    code_ref: null
+
+  userDopplerLevel:
+    col_index: 492
+    dtype: int32
+    physical_role: CHANNEL_DISPERSION
+    data_level: resource
+    zh_name: 用户多普勒等级
+    unit: raw
+    scale: null
+    aliases: ["多普勒", "移动速度等级"]
+    code_ref: null
+
+  # --- C. SPF 特性开关、门限与生效标志 ---
+  spfPreSinrThd:
+    col_index: 536
+    dtype: float32
+    physical_role: THRESHOLD
+    data_level: cell                     # 小区级共享参数，支持 BRACKET_EQUAL 连续补齐
+    cell_continuity_fill: true
+    zh_name: SPF 历史预估 SINR 门限
+    unit: dB
+    code_ref: null
+
+  srsSpfSwitch:
+    col_index: 538
+    dtype: int8
+    allowed_values: [0, 1]
+    physical_role: FEATURE_SWITCH
+    data_level: cell
+    cell_continuity_fill: true
+    zh_name: 小区 SPF 总开关
+    unit: flag
+    code_ref: null
+
+  isAiranActInd:
+    col_index: 540
+    dtype: int8
+    allowed_values: [0, 1]
+    physical_role: FEATURE_FLAG
+    data_level: record
+    zh_name: AIRAN 模型激活指示
+    unit: flag
+    code_ref: null
+
+  codeUsrSpfSw:
+    col_index: 542
+    dtype: int8
+    allowed_values: [0, 1]
+    physical_role: FEATURE_SWITCH
+    data_level: ue
+    zh_name: 用户级 SPF 开关
+    unit: flag
+    code_ref: null
+
+  codeUsrSpfFlag:
+    col_index: 1420
+    dtype: int8
+    allowed_values: [0, 1]
+    physical_role: FEATURE_FLAG
+    data_level: ue
+    zh_name: 用户 SPF 实际生效标志
+    unit: flag
+    aliases: ["SPF生效标志"]
+    code_ref: null
+
+  spfPreSinr3D4DThd:
+    col_index: 1424
+    dtype: float32
+    physical_role: THRESHOLD
+    data_level: cell
+    cell_continuity_fill: true
+    zh_name: SPF 3D/4D 瞬时 SINR 门限
+    unit: dB
+    code_ref: null
+
+  spfModelType:
+    col_index: 1430
+    dtype: int8
+    physical_role: FEATURE_FLAG
+    data_level: ue
+    zh_name: SPF 模型类型（仅在 codeUsrSpfFlag=1 时解释）
+    unit: enum
+    code_ref: null
+
+# 5. 数组列族注册（短数组展平进主表，长数组折叠为 LIST 进附表）
+array_families:
+  portFreqRsrpUser:
+    col_range: [98, 101]
+    length: 4
+    storage: main_flat
+    physical_role: SIGNAL_POWER
+    data_level: stream
+    zh_name: 分端口频域用户 RSRP
+    unit: dBm
+  instBfSinrGain:
+    col_range: [447, 450]
+    length: 4
+    storage: main_flat
+    physical_role: BF_GAIN
+    data_level: stream
+    zh_name: 瞬时波束赋形 SINR 增益（流 0..3）
+    unit: dB
+  bfGainNumerator:
+    col_range: [451, 454]
+    length: 4
+    storage: main_flat
+    physical_role: BF_GAIN
+    data_level: stream
+    zh_name: BF 增益分子（流 0..3）
+    unit: raw
+  bfGainDenominator:
+    col_range: [455, 458]
+    length: 4
+    storage: main_flat
+    physical_role: BF_GAIN
+    data_level: stream
+    zh_name: BF 增益分母（流 0..3）
+    unit: raw
+  isRsrp:
+    col_range: [115, 370]
+    length: 256
+    storage: arrays_list                 # 折叠为 LIST<FLOAT> 存入 l1_srs_arrays.parquet
+    physical_role: DIAGNOSTIC_ARRAY
+    data_level: antenna
+    zh_name: 通道级 RSRP（有效长度受 rxAntNum 约束）
+    unit: dBm
+  freqAntNi:
+    col_range: [835, 1090]
+    length: 256
+    storage: arrays_list
+    physical_role: DIAGNOSTIC_ARRAY
+    data_level: antenna
+    zh_name: 频域天线级 NI
+    unit: dBm
+  beamLevelNi:
+    col_range: [1431, 1494]
+    length: 64
+    storage: arrays_list
+    physical_role: DIAGNOSTIC_ARRAY
+    data_level: beam
+    zh_name: 波束级 NI
+    unit: dBm
+  beamLevelRsrp:
+    col_range: [1495, 1558]
+    length: 64
+    storage: arrays_list
+    physical_role: DIAGNOSTIC_ARRAY
+    data_level: beam
+    zh_name: 波束级 RSRP
+    unit: dBm
+  postSinrPerUerRbn:
+    col_range: [2090, 3241]
+    length: 1152
+    storage: arrays_list
+    physical_role: DIAGNOSTIC_ARRAY
+    data_level: rb
+    zh_name: RBN 级 Post-SINR（TLV 2，未启用时自动整组裁剪）
+    unit: dB
+  taPdp:
+    col_range: [3290, 4185]
+    length: 896
+    storage: arrays_list
+    physical_role: DIAGNOSTIC_ARRAY
+    data_level: pdp
+    zh_name: TA PDP 时延功率谱（TLV 3，未启用时自动整组裁剪）
+    unit: raw
