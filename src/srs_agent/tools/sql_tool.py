@@ -17,6 +17,8 @@ ALLOWED_VIEWS = {
     "v_audit_rows",
     "v_coverage_windows",
     "v_l1_srs_arrays",
+    "v_l2_537_valid",
+    "v_segment_window",
 }
 
 FORBIDDEN_FUNC_PREFIXES = (

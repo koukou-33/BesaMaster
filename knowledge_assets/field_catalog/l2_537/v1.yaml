@@ -1,8 +1,71 @@
 # 存放路径：knowledge_assets/field_catalog/l2_537/v1.yaml
-# 职责：预留 Phase 5 接入 L2 537 调度跟踪字段字典扩展位（骨架占位）
+# 职责：Phase 5 多源扩展 L2 537 调度跟踪字段字典（预置标准契约草案，待接入实测 537 CSV 表头核准列位）
 
 schema_version: field_catalog.v1
 source_type: l2_537
 format_version: v1
-status: reserved_placeholder
-fields: {}
+encoding: utf-8-sig
+status: draft_awaiting_real_537_header
+
+fields:
+  sfn:
+    dtype: int32
+    valid_range: [0, 1023]
+    physical_role: TIME_COORD
+    data_level: record
+    never_drop: true
+    zh_name: 537 无线帧号
+    unit: frame
+
+  slotNo:
+    dtype: int32
+    valid_range: [0, 19]
+    physical_role: TIME_COORD
+    data_level: record
+    never_drop: true
+    zh_name: 537 帧内时隙号 (0..19)
+    unit: slot
+
+  logicCellId:
+    dtype: int32
+    physical_role: IDENTITY
+    data_level: cell
+    never_drop: true
+    zh_name: 537 逻辑小区号
+    unit: id
+
+  crnti:
+    dtype: int32
+    physical_role: IDENTITY
+    data_level: ue
+    never_drop: true
+    zh_name: 537 调度用户 C-RNTI
+    unit: id
+
+  mcsIndex:
+    dtype: int32
+    physical_role: FEATURE_FLAG
+    data_level: ue
+    zh_name: 调度 MCS 阶数
+    unit: index
+
+  schedRbNum:
+    dtype: int32
+    physical_role: FREQ_RESOURCE
+    data_level: ue
+    zh_name: 调度分配 RB 数
+    unit: rb
+
+  tbBytes:
+    dtype: int64
+    physical_role: SIGNAL_POWER
+    data_level: ue
+    zh_name: 传输块字节数
+    unit: bytes
+
+  preSinr:
+    dtype: float32
+    physical_role: SINR
+    data_level: ue
+    zh_name: L2 侧记录的调度参考 SINR（与 l1_srs.preSinr 命名空间严格隔离）
+    unit: dB
