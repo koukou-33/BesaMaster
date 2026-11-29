@@ -13,18 +13,21 @@ from srs_agent.agent.graph import DiagnosticEngine
 from srs_agent.config import get_settings
 from srs_agent.data.etl_srs import ingest_srs_csv
 from srs_agent.data.workspace import Workspace, make_run_mount
+from srs_agent.knowledge.crystallizer import CaseDecision, ExperienceCrystallizer
 from srs_agent.llm.client import OpenAICompatibleClient
 from srs_agent.schemas import ArmType, ScopeFilter, ToolArtifact
 from srs_agent.tools import (
     analyze_ab_comparison,
     analyze_metric_coupling,
     analyze_nonzero_activation,
+    compare_visual_charts,
     detect_change_points,
     explain_result,
     inspect_datasets_and_schema,
     query_windows,
     run_safe_sql,
     scan_subgroup_divergence,
+    search_knowledge_base,
 )
 
 app = typer.Typer(
@@ -366,6 +369,98 @@ def cmd_resume(
         typer.echo(json.dumps(result, indent=2, ensure_ascii=False))
     else:
         typer.echo(result["final_report"]["rendered_markdown"])
+
+
+@app.command("search-kb")
+def cmd_search_kb(
+    query: Annotated[str, typer.Argument(help="检索关键词或自然语言描述")],
+    source_type: Annotated[str, typer.Option("--source-type", help="严格过滤命名空间")] = "l1_srs",
+    top_k: Annotated[int, typer.Option("--top-k", help="返回结果数")] = 6,
+    workspace_dir: Annotated[Path | None, typer.Option("--workspace", help="工作区目录")] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="输出纯 JSON")] = False,
+) -> None:
+    """执行分源强过滤 SQLite FTS5 + 向量混合检索。"""
+    ws = Workspace(get_settings(workspace_dir=workspace_dir))
+    art = search_knowledge_base(ws, query=query, source_type=source_type, top_k=top_k)
+    _emit_artifact(art, as_json)
+
+
+@app.command("compare-charts")
+def cmd_compare_charts(
+    artifact_a: Annotated[str, typer.Option("--artifact-a", help="图表产物 A ID")],
+    artifact_b: Annotated[str, typer.Option("--artifact-b", help="图表产物 B ID")],
+    workspace_dir: Annotated[Path | None, typer.Option("--workspace", help="工作区目录")] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="输出纯 JSON")] = False,
+) -> None:
+    """对比两份时序/图表产物的 6 维波形形态与描述摘要。"""
+    ws = Workspace(get_settings(workspace_dir=workspace_dir))
+    art = compare_visual_charts(ws, artifact_id_a=artifact_a, artifact_id_b=artifact_b)
+    _emit_artifact(art, as_json)
+
+
+@app.command("crystallize")
+def cmd_crystallize(
+    analysis: Annotated[str, typer.Option("--analysis", help="来源 analysis_id")],
+    conclusion: Annotated[str, typer.Option("--conclusion", help="研发专家确认的经验结论")],
+    title: Annotated[str | None, typer.Option("--title", help="案例标题")] = None,
+    propose_playbook: Annotated[str | None, typer.Option("--propose-playbook", help="衍生新 Playbook ID")] = None,
+    workspace_dir: Annotated[Path | None, typer.Option("--workspace", help="工作区目录")] = None,
+) -> None:
+    """将已完成诊断的分析证据链与人工结论固化为待审核案例草稿（DRAFT）。"""
+    ws = Workspace(get_settings(workspace_dir=workspace_dir))
+    cryst = ExperienceCrystallizer(ws)
+    rec = cryst.crystallize_experience(
+        analysis_id=analysis,
+        expert_conclusion=conclusion,
+        title=title,
+        propose_playbook_id=propose_playbook,
+    )
+    typer.echo(json.dumps(rec.__dict__, indent=2, ensure_ascii=False))
+
+
+@app.command("case-review")
+def cmd_case_review(
+    case_id: Annotated[str, typer.Argument(help="待审核 case_id")],
+    revision: Annotated[int, typer.Option("--revision", help="当前预期版本号（乐观锁）")],
+    decision: Annotated[CaseDecision, typer.Option("--decision", help="approve / reject / revoke")],
+    reviewer: Annotated[str, typer.Option("--reviewer", help="审核人标识")] = "developer",
+    note: Annotated[str, typer.Option("--note", help="审核备注")] = "",
+    workspace_dir: Annotated[Path | None, typer.Option("--workspace", help="工作区目录")] = None,
+) -> None:
+    """审核经验案例草稿（approve 通过后自动入库混合检索并激活新 Playbook）。"""
+    ws = Workspace(get_settings(workspace_dir=workspace_dir))
+    cryst = ExperienceCrystallizer(ws)
+    rec = cryst.review_case(
+        case_id=case_id,
+        expected_revision=revision,
+        decision=decision,
+        reviewer=reviewer,
+        note=note,
+    )
+    typer.echo(json.dumps(rec.__dict__, indent=2, ensure_ascii=False))
+
+
+@app.command("workbench")
+def cmd_workbench(
+    port: Annotated[int, typer.Option("--port", help="本地监听端口")] = 8501,
+) -> None:
+    """启动本地 Streamlit 开发者诊断工作台。"""
+    import subprocess
+    import sys
+
+    script_path = Path(__file__).resolve().parent / "streamlit_app.py"
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "streamlit",
+            "run",
+            str(script_path),
+            "--server.address=127.0.0.1",
+            f"--server.port={port}",
+        ],
+        check=True,
+    )
 
 
 def main() -> None:

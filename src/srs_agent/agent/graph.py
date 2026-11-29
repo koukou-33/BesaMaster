@@ -53,12 +53,14 @@ from srs_agent.tools import (
     analyze_ab_comparison,
     analyze_metric_coupling,
     analyze_nonzero_activation,
+    compare_visual_charts,
     detect_change_points,
     explain_result,
     inspect_datasets_and_schema,
     query_windows,
     run_safe_sql,
     scan_subgroup_divergence,
+    search_knowledge_base,
 )
 
 
@@ -237,7 +239,18 @@ class RuleGuidedFallbackModel:
                 )
 
         else:
-            # 探索模式：拉取一次窗口概览后进入 FACT_ONLY 人工交账
+            # 自定义演进 Playbook 或探索模式：根据所需证据类型动态调度对应工具
+            goal_reqs = {
+                req
+                for g in state_snap.get("goals", [])
+                for req in g.get("required_evidence_types", [])
+            }
+            if "changepoint_scan" in goal_reqs and "changepoint_scan" not in present_tags and run_ids:
+                return ModelAction(
+                    action_type="call_tool",
+                    tool_name="detect_change_points",
+                    arguments={"run_id": run_ids[0], "metric": primary_metric},
+                )
             if "window_series" not in present_tags and run_ids:
                 return ModelAction(
                     action_type="call_tool",
@@ -501,6 +514,18 @@ def _dispatch_domain_tool(
             workspace,
             sql=str(arguments["sql"]),
             run_ids=default_runs,
+        )
+    if tool_name == "search_knowledge_base":
+        return search_knowledge_base(
+            workspace,
+            query=str(arguments["query"]),
+            source_type=str(arguments.get("source_type", "l1_srs")),
+        )
+    if tool_name == "compare_visual_charts":
+        return compare_visual_charts(
+            workspace,
+            artifact_id_a=str(arguments["artifact_id_a"]),
+            artifact_id_b=str(arguments["artifact_id_b"]),
         )
     if tool_name == "explain_result":
         res = explain_result(
