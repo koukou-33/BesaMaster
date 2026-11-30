@@ -1,5 +1,5 @@
 """Streamlit 开发者工作台（streamlit_app.py）：
-集成 CSV 流式导入、自然语言闭环诊断与 HITL 恢复、内嵌全量 WebGL (Scattergl) 图表与框选区间深挖、以及混合知识检索与经验飞轮审核。
+集成混合文件/文件夹容错流式导入、自然语言闭环诊断与 HITL 恢复、内嵌全量 WebGL (Scattergl) 图表与框选区间深挖、以及混合知识检索与经验飞轮审核。
 """
 
 from __future__ import annotations
@@ -11,11 +11,11 @@ import streamlit.components.v1 as components
 
 from srs_agent.agent.graph import DiagnosticEngine
 from srs_agent.config import get_settings
-from srs_agent.data.etl_srs import ingest_srs_csv
+from srs_agent.data.etl_srs import ingest_srs_inputs
 from srs_agent.data.workspace import Workspace, make_run_mount
 from srs_agent.knowledge.crystallizer import ExperienceCrystallizer
 from srs_agent.knowledge.store import KnowledgeStore
-from srs_agent.schemas import ScopeFilter
+from srs_agent.schemas import ScopeFilter, sanitize_json_value
 from srs_agent.tools import (
     detect_change_points,
     explain_result,
@@ -26,10 +26,10 @@ from srs_agent.tools import (
 
 def render_workbench() -> None:
     st.set_page_config(
-        page_title="5G NR SRS 基带智能诊断工作台 (v4.5)",
+        page_title="5G NR SRS 基带智能诊断工作台 (v4.7)",
         layout="wide",
     )
-    st.title("5G NR SRS 基带智能诊断工作台 (v4.5)")
+    st.title("5G NR SRS 基带智能诊断工作台 (v4.7)")
 
     ws_dir_input = st.sidebar.text_input(
         "本地工作区路径 (SRS_WORKSPACE_DIR)",
@@ -56,34 +56,72 @@ def render_workbench() -> None:
 
     # --- Tab 1: 数据导入与 Schema 画像 ---
     with tab_ingest:
-        st.subheader("挂载 NR_SRS.*.csv 宽表数据")
+        st.subheader("挂载 NR_SRS 宽表数据（支持单/多文件路径与外场文件夹混合输入）")
         col1, col2, col3, col4 = st.columns(4)
         exp_id = col1.text_input("Experiment ID", value="exp_01")
         new_run_id = col2.text_input("Run ID", value="run_01")
         arm_val = col3.selectbox("Arm 分组", options=["SINGLE", "A", "B", "BATCH"])
         rep_val = col4.number_input("Repetition", min_value=1, value=1, step=1)
 
-        csv_local_path = st.text_input(
-            "本地 CSV 文件路径（可直接填 NR_SRS_05-26_17-22-05.csv 或 200MB 外场文件路径）",
-            value=str(Path(__file__).resolve().parents[2] / "NR_SRS_05-26_17-22-05.csv"),
+        input_paths_raw = st.text_area(
+            "本地 CSV 文件或文件夹路径（每行或分号分隔一个路径，支持混合传入）",
+            value=str(Path(__file__).resolve().parents[3] / "NR_SRS_05-26_17-22-05.csv"),
+            height=80,
         )
-        if st.button("执行流式 ETL 导入"):
+        opt1, opt2 = st.columns([1, 2])
+        rec_flag = opt1.checkbox("递归扫描子文件夹", value=True)
+        glob_in = opt2.text_input("可选：文件夹自定义匹配通配符 (留空默认匹配 NR_SRS*.csv)", value="")
+
+        if st.button("执行容错流式 ETL 导入"):
+            raw_list = [
+                seg.strip()
+                for line in input_paths_raw.splitlines()
+                for seg in line.split(";")
+                if seg.strip()
+            ]
             mount = make_run_mount(
                 run_id=new_run_id,
                 experiment_id=exp_id,
                 arm=arm_val,  # type: ignore[arg-type]
                 repetition=int(rep_val),
+                input_paths=raw_list,
             )
-            res = ingest_srs_csv(csv_local_path, mount, ws)
-            st.success(f"导入完成：file_id={res.file_id}, 有效行={res.valid_rows}/{res.total_rows}")
-            st.json(res.__dict__)
+            batch_res = ingest_srs_inputs(
+                input_paths=raw_list,
+                run_mount=mount,
+                workspace=ws,
+                recursive=rec_flag,
+                glob_pattern=glob_in.strip() or None,
+            )
+            if batch_res.run_status == "READY":
+                st.success(
+                    f"导入完成：run={batch_res.run_id} (status=READY), 成功文件数={len(batch_res.ingested_files)}"
+                )
+            elif batch_res.run_status == "PARTIAL_READY":
+                st.warning(
+                    f"部分成功：run={batch_res.run_id} (status=PARTIAL_READY), "
+                    f"健康文件={len(batch_res.ingested_files)}, 隔离损坏文件={len(batch_res.failed_files)}"
+                )
+            else:
+                st.error(f"导入失败：run={batch_res.run_id} (status=FAILED)")
+            st.json(
+                sanitize_json_value(
+                    {
+                        "run_id": batch_res.run_id,
+                        "run_status": batch_res.run_status,
+                        "ingested_files": [s.__dict__ for s in batch_res.ingested_files],
+                        "failed_files": batch_res.failed_files,
+                        "deduplicated_paths": batch_res.deduplicated_paths,
+                    }
+                )
+            )
 
         if run_ids:
             st.divider()
             sel_inspect_runs = st.multiselect("查看已挂载轮次画像", options=run_ids, default=run_ids[:2])
             if st.button("刷新 Schema 与覆盖窗口画像") and sel_inspect_runs:
                 schema_art = inspect_datasets_and_schema(ws, run_ids=sel_inspect_runs)
-                st.json(schema_art.summary_dict)
+                st.json(sanitize_json_value(schema_art.summary_dict))
 
     # --- Tab 2: 智能闭环诊断与 HITL 恢复 ---
     with tab_diag:
@@ -153,7 +191,7 @@ def render_workbench() -> None:
 
             if st.button("执行单点原始宽表回查 (<100ms)") and rec_id_in.strip():
                 drill = explain_result(ws, record_id=int(rec_id_in.strip()))
-                st.json(drill)
+                st.json(sanitize_json_value(drill))
 
             if st.button("对框选双区间执行子群差异扫描 (a2 vs b2)") and ":" in box_a_in and ":" in box_b_in:
                 wa = tuple(int(x) for x in box_a_in.split(":"))
@@ -166,7 +204,7 @@ def render_workbench() -> None:
                     window_b=(wb[0], wb[1]),
                     min_samples=3,
                 )
-                st.json(sub_art.summary_dict)
+                st.json(sanitize_json_value(sub_art.summary_dict))
 
     # --- Tab 4: 混合知识检索与经验飞轮固化 ---
     with tab_kb:
@@ -177,7 +215,7 @@ def render_workbench() -> None:
         kb_src = k2.selectbox("数据源命名空间隔离", options=["l1_srs", "l2_537"])
         if st.button("检索知识库"):
             hits = ks.hybrid_search(kb_q, source_type=kb_src)
-            st.json(hits)
+            st.json(sanitize_json_value(hits))
 
         st.divider()
         st.subheader("一键经验固化与人工审核状态机")

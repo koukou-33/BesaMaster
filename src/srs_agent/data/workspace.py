@@ -1,4 +1,4 @@
-"""Workspace 元数据管理（SQLite）与分源隔离安全视图（DuckDB 短生命周期连接）。"""
+"""Workspace 元数据管理（SQLite 平滑迁移 + PARTIAL_READY 状态）与分源隔离安全视图（DuckDB 短生命周期连接）。"""
 
 from __future__ import annotations
 
@@ -13,7 +13,15 @@ from typing import Any
 import duckdb
 
 from srs_agent.config import Settings, get_settings
-from srs_agent.schemas import AlignStatus, ArmType, RunMount, ScopeFilter, utc_now_iso
+from srs_agent.schemas import (
+    AlignStatus,
+    ArmType,
+    RunMount,
+    RunStatus,
+    ScopeFilter,
+    safe_json_dumps,
+    utc_now_iso,
+)
 
 RECORD_ID_FILE_MULTIPLIER = 1_000_000_000  # 保证 < 2^53 (JS Number.MAX_SAFE_INTEGER) 且可 O(1) 反解文件与行号
 
@@ -41,11 +49,24 @@ class SourceFileRecord:
     total_rows: int
     valid_rows: int
     flow_dropped_rows: int
+    short_row_cnt: int
+    extra_col_row_cnt: int
+    rejected_row_cnt: int
     align_status: AlignStatus
     column_profile_json: str
     main_parquet_path: str
     arrays_parquet_path: str | None
     coverage_parquet_path: str
+    rejects_parquet_path: str | None
+    source_aliases_json: str
+    created_at: str
+
+
+@dataclass(frozen=True)
+class FailedFileRecord:
+    run_id: str
+    input_path: str
+    error_reason: str
     created_at: str
 
 
@@ -91,6 +112,8 @@ class Workspace:
                     arm TEXT NOT NULL CHECK (arm IN ('A', 'B', 'SINGLE', 'BATCH')),
                     repetition INTEGER NOT NULL DEFAULT 1,
                     scenario TEXT NOT NULL DEFAULT '',
+                    input_paths_json TEXT NOT NULL DEFAULT '[]',
+                    status TEXT NOT NULL DEFAULT 'READY' CHECK (status IN ('READY', 'PARTIAL_READY', 'FAILED')),
                     created_at TEXT NOT NULL
                 );
 
@@ -106,13 +129,26 @@ class Workspace:
                     total_rows INTEGER NOT NULL DEFAULT 0,
                     valid_rows INTEGER NOT NULL DEFAULT 0,
                     flow_dropped_rows INTEGER NOT NULL DEFAULT 0,
+                    short_row_cnt INTEGER NOT NULL DEFAULT 0,
+                    extra_col_row_cnt INTEGER NOT NULL DEFAULT 0,
+                    rejected_row_cnt INTEGER NOT NULL DEFAULT 0,
                     align_status TEXT NOT NULL,
                     column_profile_json TEXT NOT NULL,
                     main_parquet_path TEXT NOT NULL,
                     arrays_parquet_path TEXT,
                     coverage_parquet_path TEXT NOT NULL,
+                    rejects_parquet_path TEXT,
+                    source_aliases_json TEXT NOT NULL DEFAULT '[]',
                     created_at TEXT NOT NULL,
                     UNIQUE (run_id, sha256)
+                );
+
+                CREATE TABLE IF NOT EXISTS failed_source_files (
+                    failure_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
+                    input_path TEXT NOT NULL,
+                    error_reason TEXT NOT NULL,
+                    created_at TEXT NOT NULL
                 );
 
                 CREATE TABLE IF NOT EXISTS artifacts (
@@ -132,9 +168,26 @@ class Workspace:
                 CREATE INDEX IF NOT EXISTS idx_artifacts_fp ON artifacts(query_fingerprint);
                 """
             )
+            # 幂等向前兼容迁移（自动为已有 v4.5 旧库补充 v4.7 新列）
+            run_cols = {r["name"] for r in conn.execute("PRAGMA table_info(runs)").fetchall()}
+            if "input_paths_json" not in run_cols:
+                conn.execute("ALTER TABLE runs ADD COLUMN input_paths_json TEXT NOT NULL DEFAULT '[]'")
+            if "status" not in run_cols:
+                conn.execute("ALTER TABLE runs ADD COLUMN status TEXT NOT NULL DEFAULT 'READY'")
+
+            sf_cols = {r["name"] for r in conn.execute("PRAGMA table_info(source_files)").fetchall()}
+            for col_def in (
+                ("short_row_cnt", "INTEGER NOT NULL DEFAULT 0"),
+                ("extra_col_row_cnt", "INTEGER NOT NULL DEFAULT 0"),
+                ("rejected_row_cnt", "INTEGER NOT NULL DEFAULT 0"),
+                ("rejects_parquet_path", "TEXT"),
+                ("source_aliases_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ):
+                if col_def[0] not in sf_cols:
+                    conn.execute(f"ALTER TABLE source_files ADD COLUMN {col_def[0]} {col_def[1]}")
 
     def ensure_run(self, mount: RunMount) -> RunMount:
-        """注册或校验已有 run，防止静默篡改同一 run_id 的实验组别属性。"""
+        """注册或校验已有 run，合并更新混合 input_paths，拒绝篡改同一 run_id 的实验组属性。"""
         with self._sqlite_conn() as conn:
             row = conn.execute(
                 "SELECT * FROM runs WHERE run_id = ?", (mount.run_id,)
@@ -150,6 +203,13 @@ class Workspace:
                         f"(experiment={row['experiment_id']}, arm={row['arm']}, "
                         f"repetition={row['repetition']}); refusing conflicting mount."
                     )
+                prev_paths: list[str] = json.loads(row["input_paths_json"] or "[]")
+                merged_paths = list(dict.fromkeys(prev_paths + list(mount.input_paths)))
+                if merged_paths != prev_paths:
+                    conn.execute(
+                        "UPDATE runs SET input_paths_json = ? WHERE run_id = ?",
+                        (safe_json_dumps(merged_paths), mount.run_id),
+                    )
                 return RunMount(
                     run_id=row["run_id"],
                     experiment_id=row["experiment_id"],
@@ -157,11 +217,15 @@ class Workspace:
                     arm=row["arm"],
                     repetition=int(row["repetition"]),
                     scenario=row["scenario"],
+                    input_paths=merged_paths,
+                    status=row["status"],
                 )
             conn.execute(
                 """
-                INSERT INTO runs (run_id, experiment_id, name, arm, repetition, scenario, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO runs (
+                    run_id, experiment_id, name, arm, repetition, scenario,
+                    input_paths_json, status, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     mount.run_id,
@@ -170,10 +234,67 @@ class Workspace:
                     mount.arm,
                     mount.repetition,
                     mount.scenario,
+                    safe_json_dumps(list(mount.input_paths)),
+                    mount.status,
                     utc_now_iso(),
                 ),
             )
         return mount
+
+    def update_run_status(self, run_id: str, status: RunStatus) -> None:
+        with self._sqlite_conn() as conn:
+            conn.execute(
+                "UPDATE runs SET status = ? WHERE run_id = ?",
+                (status, run_id),
+            )
+
+    def record_failed_file(self, run_id: str, input_path: str, error_reason: str) -> None:
+        with self._sqlite_conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO failed_source_files (run_id, input_path, error_reason, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (run_id, input_path, error_reason, utc_now_iso()),
+            )
+        self.refresh_run_status(run_id)
+
+    def list_failed_files(self, run_ids: list[str] | None = None) -> list[FailedFileRecord]:
+        with self._sqlite_conn() as conn:
+            if run_ids:
+                ph = ",".join("?" for _ in run_ids)
+                rows = conn.execute(
+                    f"SELECT * FROM failed_source_files WHERE run_id IN ({ph}) ORDER BY failure_id",
+                    tuple(run_ids),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM failed_source_files ORDER BY failure_id"
+                ).fetchall()
+        return [
+            FailedFileRecord(
+                run_id=r["run_id"],
+                input_path=r["input_path"],
+                error_reason=r["error_reason"],
+                created_at=r["created_at"],
+            )
+            for r in rows
+        ]
+
+    def refresh_run_status(self, run_id: str) -> RunStatus:
+        """根据当前 run 下健康入库文件数与隔离失败文件数自动计算 READY / PARTIAL_READY / FAILED。"""
+        ok_files = self.list_source_files(run_ids=[run_id])
+        bad_files = self.list_failed_files(run_ids=[run_id])
+        if ok_files and not bad_files:
+            st: RunStatus = "READY"
+        elif ok_files and bad_files:
+            st = "PARTIAL_READY"
+        elif bad_files and not ok_files:
+            st = "FAILED"
+        else:
+            st = "READY"
+        self.update_run_status(run_id, st)
+        return st
 
     def allocate_next_file_seq(self) -> int:
         with self._sqlite_conn() as conn:
@@ -189,6 +310,24 @@ class Workspace:
                 (run_id, sha256),
             ).fetchone()
             return self._row_to_source_file(row) if row else None
+
+    def append_file_aliases(self, file_id: str, new_aliases: list[str]) -> None:
+        if not new_aliases:
+            return
+        with self._sqlite_conn() as conn:
+            row = conn.execute(
+                "SELECT source_aliases_json FROM source_files WHERE file_id = ?",
+                (file_id,),
+            ).fetchone()
+            if row is None:
+                return
+            prev: list[str] = json.loads(row["source_aliases_json"] or "[]")
+            merged = list(dict.fromkeys(prev + new_aliases))
+            if merged != prev:
+                conn.execute(
+                    "UPDATE source_files SET source_aliases_json = ? WHERE file_id = ?",
+                    (safe_json_dumps(merged), file_id),
+                )
 
     def get_file_by_seq(self, file_seq: int) -> SourceFileRecord | None:
         with self._sqlite_conn() as conn:
@@ -213,9 +352,11 @@ class Workspace:
                 INSERT INTO source_files (
                     file_id, file_seq, run_id, source_type, format_version,
                     original_name, sha256, byte_size, total_rows, valid_rows,
-                    flow_dropped_rows, align_status, column_profile_json,
-                    main_parquet_path, arrays_parquet_path, coverage_parquet_path, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    flow_dropped_rows, short_row_cnt, extra_col_row_cnt, rejected_row_cnt,
+                    align_status, column_profile_json,
+                    main_parquet_path, arrays_parquet_path, coverage_parquet_path,
+                    rejects_parquet_path, source_aliases_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     rec.file_id,
@@ -229,14 +370,20 @@ class Workspace:
                     rec.total_rows,
                     rec.valid_rows,
                     rec.flow_dropped_rows,
+                    rec.short_row_cnt,
+                    rec.extra_col_row_cnt,
+                    rec.rejected_row_cnt,
                     rec.align_status,
                     rec.column_profile_json,
                     rec.main_parquet_path,
                     rec.arrays_parquet_path,
                     rec.coverage_parquet_path,
+                    rec.rejects_parquet_path,
+                    rec.source_aliases_json,
                     rec.created_at,
                 ),
             )
+        self.refresh_run_status(rec.run_id)
 
     def update_file_alignment(self, file_id: str, align_status: AlignStatus) -> None:
         with self._sqlite_conn() as conn:
@@ -259,6 +406,7 @@ class Workspace:
         for r in rows:
             files = self.list_source_files([r["run_id"]])
             stypes = sorted({f.source_type for f in files}) or ["L1_SRS"]
+            in_paths: list[str] = json.loads(r["input_paths_json"] or "[]")
             mounts.append(
                 RunMount(
                     run_id=r["run_id"],
@@ -267,6 +415,8 @@ class Workspace:
                     arm=r["arm"],  # type: ignore[arg-type]
                     repetition=int(r["repetition"]),
                     scenario=r["scenario"],
+                    input_paths=in_paths,
+                    status=r["status"],  # type: ignore[arg-type]
                     source_types=stypes,
                 )
             )
@@ -296,6 +446,7 @@ class Workspace:
 
     @staticmethod
     def _row_to_source_file(row: sqlite3.Row) -> SourceFileRecord:
+        keys = set(row.keys())
         return SourceFileRecord(
             file_id=row["file_id"],
             file_seq=int(row["file_seq"]),
@@ -308,11 +459,18 @@ class Workspace:
             total_rows=int(row["total_rows"]),
             valid_rows=int(row["valid_rows"]),
             flow_dropped_rows=int(row["flow_dropped_rows"]),
+            short_row_cnt=int(row["short_row_cnt"]) if "short_row_cnt" in keys else 0,
+            extra_col_row_cnt=int(row["extra_col_row_cnt"]) if "extra_col_row_cnt" in keys else 0,
+            rejected_row_cnt=int(row["rejected_row_cnt"]) if "rejected_row_cnt" in keys else 0,
             align_status=row["align_status"],  # type: ignore[arg-type]
             column_profile_json=row["column_profile_json"],
             main_parquet_path=row["main_parquet_path"],
             arrays_parquet_path=row["arrays_parquet_path"],
             coverage_parquet_path=row["coverage_parquet_path"],
+            rejects_parquet_path=row["rejects_parquet_path"] if "rejects_parquet_path" in keys else None,
+            source_aliases_json=(
+                row["source_aliases_json"] if "source_aliases_json" in keys else "[]"
+            ),
             created_at=row["created_at"],
         )
 
@@ -338,7 +496,9 @@ class Workspace:
 
             if mount_views:
                 files = self.list_source_files(run_ids=run_ids, source_type="L1_SRS")
-                main_paths = [f.main_parquet_path for f in files if Path(f.main_parquet_path).exists()]
+                main_paths = [
+                    f.main_parquet_path for f in files if Path(f.main_parquet_path).exists()
+                ]
                 cov_paths = [
                     f.coverage_parquet_path
                     for f in files
@@ -348,6 +508,11 @@ class Workspace:
                     f.arrays_parquet_path
                     for f in files
                     if f.arrays_parquet_path and Path(f.arrays_parquet_path).exists()
+                ]
+                rej_paths = [
+                    f.rejects_parquet_path
+                    for f in files
+                    if f.rejects_parquet_path and Path(f.rejects_parquet_path).exists()
                 ]
 
                 if main_paths:
@@ -381,6 +546,29 @@ class Workspace:
                         f"""
                         CREATE VIEW v_l1_srs_arrays AS
                         SELECT * FROM read_parquet({arr_list}, union_by_name=true);
+                        """
+                    )
+                if rej_paths:
+                    rej_list = self._sql_quote_paths(rej_paths)
+                    con.execute(
+                        f"""
+                        CREATE VIEW v_rejected_rows AS
+                        SELECT * FROM read_parquet({rej_list}, union_by_name=true);
+                        """
+                    )
+                else:
+                    con.execute(
+                        """
+                        CREATE VIEW v_rejected_rows AS
+                        SELECT
+                            CAST(NULL AS VARCHAR) AS run_id,
+                            CAST(NULL AS VARCHAR) AS file_id,
+                            CAST(NULL AS BIGINT) AS file_row_id,
+                            CAST(NULL AS VARCHAR) AS csv_structure_status,
+                            CAST(NULL AS VARCHAR) AS error_type,
+                            CAST(NULL AS VARCHAR) AS error_message,
+                            CAST(NULL AS VARCHAR) AS raw_line_preview
+                        WHERE 1 = 0;
                         """
                     )
             yield con
@@ -456,6 +644,7 @@ def make_run_mount(
     arm: ArmType = "SINGLE",
     repetition: int = 1,
     scenario: str = "",
+    input_paths: list[str] | None = None,
 ) -> RunMount:
     return RunMount(
         run_id=run_id,
@@ -464,4 +653,5 @@ def make_run_mount(
         arm=arm,
         repetition=repetition,
         scenario=scenario,
+        input_paths=list(input_paths or []),
     )

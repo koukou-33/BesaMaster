@@ -126,7 +126,7 @@
       <h4>鼠标框选区间栏（右上工具栏切换 Box Select 框选 a2 / b2 区间）</h4>
       <div id="box-info">使用工具栏 Box Select 框选一段波形自动提取左闭右开 radio_slot 区间…</div>
       <div class="cmd-row">
-        <code id="box-cmd" class="cmd-box">srs-agent explain --artifact {{ artifact_id }} --slot-range &lt;start:end&gt;</code>
+        <code id="box-cmd" class="cmd-box">srs-agent deep-dive --run &lt;run_id&gt; --slot-range &lt;start:end&gt;</code>
         <button class="act-btn" onclick="copyText('box-cmd', this)">一键复制</button>
         <button class="act-btn" onclick="exportSelectionJson()">导出选区 JSON</button>
       </div>
@@ -213,7 +213,7 @@
           " 秒，共 " + recIds.length + " 个原始点）";
         const runFlag = RUN_IDS.length ? (" --run " + RUN_IDS[0]) : "";
         document.getElementById("box-cmd").textContent =
-          "srs-agent explain --artifact " + ARTIFACT_ID + runFlag + " --slot-range " + minSlot + ":" + endHalfOpen;
+          "srs-agent deep-dive" + runFlag + " --slot-range " + minSlot + ":" + endHalfOpen + " --metric " + METRIC_NAME;
 
         lastSelectionPayload = {
           schema: "srs-selection.v1",

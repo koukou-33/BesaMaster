@@ -1,10 +1,9 @@
-"""Typer CLI 入口：覆盖 Phase 1 全量确定性命令（ingest / inspect / ab / changepoints / subgroups / coupling / activation / windows / explain / sql）。"""
+"""Typer CLI 入口：覆盖全量确定性命令（ingest 混合文件/文件夹容错导入 / inspect / ab / changepoints / subgroups / coupling / activation / windows / explain / deep-dive / sql / diagnose / resume / search-kb / compare-charts / crystallize / case-review / workbench / handoff / import-catalog-patch / eval）。"""
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
 
@@ -15,11 +14,11 @@ from srs_agent.agent.code_handoff import (
 )
 from srs_agent.agent.graph import DiagnosticEngine
 from srs_agent.config import get_settings
-from srs_agent.data.etl_srs import ingest_srs_csv
+from srs_agent.data.etl_srs import ingest_srs_inputs
 from srs_agent.data.workspace import Workspace, make_run_mount
 from srs_agent.knowledge.crystallizer import CaseDecision, ExperienceCrystallizer
 from srs_agent.llm.client import OpenAICompatibleClient
-from srs_agent.schemas import ArmType, ScopeFilter, ToolArtifact
+from srs_agent.schemas import ArmType, ScopeFilter, ToolArtifact, safe_json_dumps
 from srs_agent.tools import (
     analyze_ab_comparison,
     analyze_metric_coupling,
@@ -36,7 +35,7 @@ from srs_agent.tools import (
 
 app = typer.Typer(
     name="srs-agent",
-    help="5G NR SRS 基带智能诊断 Agent 系统（v4.5）命令行工具",
+    help="5G NR SRS 基带智能诊断 Agent 系统（v4.7）命令行工具",
     no_args_is_help=True,
 )
 
@@ -88,7 +87,7 @@ def _emit_artifact(artifact: ToolArtifact, as_json: bool) -> None:
     if artifact.limitations:
         for lim in artifact.limitations:
             typer.echo(f"  limitation : {lim}")
-    typer.echo(json.dumps(artifact.summary_dict, indent=2, ensure_ascii=False))
+    typer.echo(safe_json_dumps(artifact.summary_dict, indent=2))
 
 
 @app.command("version")
@@ -99,32 +98,68 @@ def cmd_version() -> None:
 
 @app.command("ingest")
 def cmd_ingest(
-    csv_paths: Annotated[list[Path], typer.Argument(help="待导入的一份或多份 NR_SRS CSV 路径")],
+    input_paths: Annotated[
+        list[Path],
+        typer.Argument(help="待导入的一个或多个 CSV 文件路径或文件夹路径（支持混合传入）"),
+    ],
     run: Annotated[str, typer.Option("--run", help="目标轮次 ID")],
     experiment: Annotated[str, typer.Option("--experiment", help="所属实验 ID")] = "default_exp",
     arm: Annotated[ArmType, typer.Option("--arm", help="实验分组：SINGLE/A/B/BATCH")] = "SINGLE",
     repetition: Annotated[int, typer.Option("--repetition", help="同组重复轮次序号")] = 1,
+    recursive: Annotated[
+        bool, typer.Option("--recursive/--no-recursive", help="对传入文件夹是否递归扫描子目录")
+    ] = True,
+    glob_pattern: Annotated[
+        str | None, typer.Option("--glob", help="可选：覆盖文件夹默认文件匹配通配符")
+    ] = None,
     encoding: Annotated[str | None, typer.Option("--encoding", help="显式指定 CSV 编码")] = None,
     workspace_dir: Annotated[Path | None, typer.Option("--workspace", help="工作区目录")] = None,
     as_json: Annotated[bool, typer.Option("--json", help="输出纯 JSON")] = False,
 ) -> None:
-    """流式导入 4,186 列 NR_SRS CSV，执行 TLV 去重、全空列裁剪、流控清洗与有序 Parquet 落盘。"""
+    """混合接收单/多文件路径与文件夹路径，执行容错流式导入、短行补空、坏行隔离与有序 Parquet 落盘。"""
     ws = Workspace(get_settings(workspace_dir=workspace_dir))
-    mount = make_run_mount(run_id=run, experiment_id=experiment, arm=arm, repetition=repetition)
-    summaries = []
-    for p in csv_paths:
-        res = ingest_srs_csv(p, run_mount=mount, workspace=ws, explicit_encoding=encoding)
-        summaries.append(res.__dict__)
+    mount = make_run_mount(
+        run_id=run,
+        experiment_id=experiment,
+        arm=arm,
+        repetition=repetition,
+        input_paths=[str(p) for p in input_paths],
+    )
+    batch_res = ingest_srs_inputs(
+        input_paths=input_paths,
+        run_mount=mount,
+        workspace=ws,
+        recursive=recursive,
+        glob_pattern=glob_pattern,
+        explicit_encoding=encoding,
+    )
+    payload = {
+        "run_id": batch_res.run_id,
+        "run_status": batch_res.run_status,
+        "ingested_files": [s.__dict__ for s in batch_res.ingested_files],
+        "failed_files": batch_res.failed_files,
+        "deduplicated_paths": batch_res.deduplicated_paths,
+        "ignored_dir_files_count": len(batch_res.ignored_dir_files),
+    }
     if as_json:
-        typer.echo(json.dumps(summaries, indent=2, ensure_ascii=False))
+        typer.echo(safe_json_dumps(payload, indent=2))
     else:
-        for s in summaries:
+        typer.echo(
+            f"[ingest] run={batch_res.run_id} status={batch_res.run_status} "
+            f"ok_files={len(batch_res.ingested_files)} failed_files={len(batch_res.failed_files)} "
+            f"dedup_skipped={len(batch_res.deduplicated_paths)}"
+        )
+        for s in batch_res.ingested_files:
             typer.echo(
-                f"[ingest] run={s['run_id']} file_id={s['file_id']} "
-                f"rows={s['valid_rows']}/{s['total_rows']} (flow_dropped={s['flow_dropped_rows']}) "
-                f"kept_cols={s['kept_main_columns']} dropped_null_cols={s['dropped_null_columns']} "
-                f"arrays={s['kept_array_families']} align={s['align_status']} coverage={s['coverage_status']}"
+                f"  + file_id={s.file_id} rows={s.valid_rows}/{s.total_rows} "
+                f"(flow_dropped={s.flow_dropped_rows}, short_padded={s.short_row_cnt}, "
+                f"rejected={s.rejected_row_cnt}) kept_cols={s.kept_main_columns} "
+                f"dropped_null_cols={s.dropped_null_columns} align={s.align_status} coverage={s.coverage_status}"
             )
+        for bad in batch_res.failed_files:
+            typer.echo(f"  ! isolated_failed_file={bad['path']} | reason={bad['reason']}")
+    if batch_res.run_status == "FAILED":
+        raise typer.Exit(code=1)
 
 
 @app.command("inspect")
@@ -134,7 +169,7 @@ def cmd_inspect(
     workspace_dir: Annotated[Path | None, typer.Option("--workspace", help="工作区目录")] = None,
     as_json: Annotated[bool, typer.Option("--json", help="输出纯 JSON")] = False,
 ) -> None:
-    """查看已挂载数据集、时钟对齐状态、覆盖窗口与非空业务字段字典。"""
+    """查看已挂载数据集（含 PARTIAL_READY 与异常短行/坏行审计）、时钟对齐状态、覆盖窗口与字段字典。"""
     ws = Workspace(get_settings(workspace_dir=workspace_dir))
     art = inspect_datasets_and_schema(ws, run_ids=run, include_dropped_columns=show_dropped)
     _emit_artifact(art, as_json)
@@ -304,7 +339,36 @@ def cmd_explain(
         context_rows=context_rows,
         include_empty=include_empty,
     )
-    typer.echo(json.dumps(res, indent=2, ensure_ascii=False))
+    typer.echo(safe_json_dumps(res, indent=2))
+
+
+@app.command("deep-dive")
+def cmd_deep_dive(
+    run: Annotated[str, typer.Option("--run", help="目标 run_id")],
+    slot_range: Annotated[str, typer.Option("--slot-range", help="框选左闭右开区间 start:end")],
+    metric: Annotated[str | None, typer.Option("--metric", help="可选：同步对该区间做分线波形与突变扫描")] = None,
+    cell: Annotated[int | None, typer.Option("--cell", help="按 logicCellId 筛选")] = None,
+    crnti: Annotated[int | None, typer.Option("--crnti", help="按 crnti 筛选")] = None,
+    limit: Annotated[int, typer.Option("--limit", help="回查原始宽表样本条数")] = 10,
+    workspace_dir: Annotated[Path | None, typer.Option("--workspace", help="工作区目录")] = None,
+) -> None:
+    """针对 WebGL 图表鼠标框选的 radio_slot 区间一键执行原始宽表样本回查与局部波形深挖。"""
+    ws = Workspace(get_settings(workspace_dir=workspace_dir))
+    sr = _parse_slot_range(slot_range)
+    assert sr is not None
+    drill = explain_result(ws, run_id=run, slot_range=sr, limit=limit)
+    out: dict[str, Any] = {
+        "run_id": run,
+        "slot_range": list(sr),
+        "raw_records_drilldown": drill,
+    }
+    if metric:
+        scope = _build_scope(cell=cell, crnti=crnti, slot_range=slot_range)
+        cp_art = detect_change_points(ws, run_id=run, metric=metric, scope=scope)
+        out["scoped_waveform_artifact_id"] = cp_art.artifact_id
+        out["scoped_chart_html"] = cp_art.chart_html_path
+        out["scoped_waveform_summary"] = cp_art.summary_dict
+    typer.echo(safe_json_dumps(out, indent=2))
 
 
 @app.command("sql")
@@ -315,7 +379,7 @@ def cmd_sql(
     workspace_dir: Annotated[Path | None, typer.Option("--workspace", help="工作区目录")] = None,
     as_json: Annotated[bool, typer.Option("--json", help="输出纯 JSON")] = False,
 ) -> None:
-    """在只读安全视图上执行经 sqlglot AST 审计的 SQL 查询。"""
+    """在只读安全视图上执行经 sqlglot AST 审计的 SQL 查询（支持查询 v_rejected_rows 隔离坏行）。"""
     ws = Workspace(get_settings(workspace_dir=workspace_dir))
     art = run_safe_sql(ws, sql=query, run_ids=run, max_rows=max_rows)
     _emit_artifact(art, as_json)
@@ -329,7 +393,7 @@ def cmd_model_check(
     settings = get_settings(workspace_dir=workspace_dir)
     client = OpenAICompatibleClient(settings=settings, max_calls=2)
     res = client.probe_connectivity()
-    typer.echo(json.dumps(res, indent=2, ensure_ascii=False))
+    typer.echo(safe_json_dumps(res, indent=2))
 
 
 @app.command("diagnose")
@@ -352,7 +416,7 @@ def cmd_diagnose(
     engine = DiagnosticEngine(ws, offline_mode=offline)
     result = engine.run_diagnosis(question=question, runs=mounts, scope=scope)
     if as_json or result["status"] != "COMPLETED":
-        typer.echo(json.dumps(result, indent=2, ensure_ascii=False))
+        typer.echo(safe_json_dumps(result, indent=2))
     else:
         typer.echo(result["final_report"]["rendered_markdown"])
 
@@ -370,7 +434,7 @@ def cmd_resume(
     engine = DiagnosticEngine(ws, offline_mode=offline)
     result = engine.resume_diagnosis(analysis_id=analysis_id, human_input=reply)
     if as_json:
-        typer.echo(json.dumps(result, indent=2, ensure_ascii=False))
+        typer.echo(safe_json_dumps(result, indent=2))
     else:
         typer.echo(result["final_report"]["rendered_markdown"])
 
@@ -419,7 +483,7 @@ def cmd_crystallize(
         title=title,
         propose_playbook_id=propose_playbook,
     )
-    typer.echo(json.dumps(rec.__dict__, indent=2, ensure_ascii=False))
+    typer.echo(safe_json_dumps(rec.__dict__, indent=2))
 
 
 @app.command("case-review")
@@ -441,7 +505,7 @@ def cmd_case_review(
         reviewer=reviewer,
         note=note,
     )
-    typer.echo(json.dumps(rec.__dict__, indent=2, ensure_ascii=False))
+    typer.echo(safe_json_dumps(rec.__dict__, indent=2))
 
 
 @app.command("workbench")
@@ -482,7 +546,7 @@ def cmd_handoff(
         developer_note=note,
         output_zip_path=output_zip,
     )
-    typer.echo(json.dumps(bundle, indent=2, ensure_ascii=False))
+    typer.echo(safe_json_dumps(bundle, indent=2))
 
 
 @app.command("import-catalog-patch")
@@ -501,7 +565,7 @@ def cmd_import_catalog_patch(
         knowledge_dir=settings.resolved_knowledge_dir(),
         dry_run=not apply,
     )
-    typer.echo(json.dumps(res, indent=2, ensure_ascii=False))
+    typer.echo(safe_json_dumps(res, indent=2))
 
 
 @app.command("eval")
@@ -513,7 +577,7 @@ def cmd_eval(
     from evals.run_eval import run_evaluation_suite
 
     res = run_evaluation_suite(output_dir=output_dir, use_live_llm=live_llm)
-    typer.echo(json.dumps(res, indent=2, ensure_ascii=False))
+    typer.echo(safe_json_dumps(res, indent=2))
 
 
 def main() -> None:

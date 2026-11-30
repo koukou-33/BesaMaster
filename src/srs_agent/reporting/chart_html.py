@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,6 +10,8 @@ from typing import Any
 import plotly.graph_objects as go
 import plotly.io as pio
 from jinja2 import Environment, FileSystemLoader, select_autoescape
+
+from srs_agent.schemas import safe_json_dumps
 
 
 @dataclass(frozen=True)
@@ -172,10 +173,10 @@ def render_scattergl_html(
         total_points=total_points,
         split_policy=split_policy,
         plotly_div_html=plotly_div,
-        artifact_id_json=json.dumps(artifact_id),
-        run_ids_json=json.dumps(list(run_ids)),
-        metric_json=json.dumps(metric_name),
-        file_map_json=json.dumps({str(k): v for k, v in file_map.items()}, ensure_ascii=False),
+        artifact_id_json=safe_json_dumps(artifact_id),
+        run_ids_json=safe_json_dumps(list(run_ids)),
+        metric_json=safe_json_dumps(metric_name),
+        file_map_json=safe_json_dumps({str(k): v for k, v in file_map.items()}),
     )
 
     out = Path(output_path)

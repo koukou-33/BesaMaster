@@ -77,11 +77,11 @@ def analyze_ab_comparison(
             "crnti",
             "segment_id",
             "resourceId",
-            f'"{target_col}" AS target_val',
+            f'TRY_CAST("{target_col}" AS DOUBLE) AS target_val',
         ]
         for extra in (strat_col, "usrRsrp", "ueLayerNum", "freqUserRbNum"):
             if extra in avail_cols and extra != target_col:
-                select_cols.append(f'"{extra}"')
+                select_cols.append(f'TRY_CAST("{extra}" AS DOUBLE) AS "{extra}"')
         q = f"""
             SELECT {", ".join(dict.fromkeys(select_cols))}
             FROM v_l1_srs_valid

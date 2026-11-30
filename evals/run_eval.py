@@ -23,7 +23,7 @@ from srs_agent.config import Settings, get_settings
 from srs_agent.data.etl_srs import ingest_srs_csv
 from srs_agent.data.workspace import Workspace, make_run_mount
 from srs_agent.knowledge.playbook import load_all_playbooks
-from srs_agent.schemas import AnalysisContext, GoalItem
+from srs_agent.schemas import AnalysisContext, GoalItem, safe_json_dumps
 
 
 def _load_real_headers(project_root: Path) -> list[str]:
@@ -349,14 +349,14 @@ def run_evaluation_suite(
         if output_dir is not None:
             output_dir.mkdir(parents=True, exist_ok=True)
             (output_dir / "eval_report.json").write_text(
-                json.dumps(summary_metrics, indent=2, ensure_ascii=False),
+                safe_json_dumps(summary_metrics, indent=2),
                 encoding="utf-8",
             )
             l1 = summary_metrics["layer1_deterministic"]
             l2 = summary_metrics["layer2_trajectory_efficiency"]
             l3 = summary_metrics["layer3_judge_rubric"]
             md_lines = [
-                "# 5G NR SRS Agent (v4.5) 黄金评测集基线报告",
+                "# 5G NR SRS Agent (v4.7) 黄金评测集基线报告",
                 "",
                 f"- **总用例数**: `{n}` | **通过数**: `{summary_metrics['passed_cases']}` | **总通过率**: `{summary_metrics['pass_rate'] * 100:.1f}%`",
                 "",
@@ -391,4 +391,4 @@ def run_evaluation_suite(
 
 if __name__ == "__main__":
     res = run_evaluation_suite()
-    print(json.dumps(res, indent=2, ensure_ascii=False))
+    print(safe_json_dumps(res, indent=2))

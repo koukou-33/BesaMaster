@@ -1,9 +1,8 @@
-"""工具产物注册表：不可变三联产物落盘（Parquet + WebGL HTML + JSON）、SHA-256 校验与指纹幂等复用。"""
+"""工具产物注册表：不可变三联产物落盘（Parquet + WebGL HTML + JSON）、SHA-256 校验、指纹幂等复用与 v4.7 覆盖审计。"""
 
 from __future__ import annotations
 
 import hashlib
-import json
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -13,17 +12,12 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from srs_agent.data.workspace import Workspace
-from srs_agent.schemas import CoverageStatus, ToolArtifact, utc_now_iso
+from srs_agent.schemas import CoverageStatus, ToolArtifact, safe_json_dumps, utc_now_iso
 
 
 def compute_query_fingerprint(tool_name: str, params: dict[str, Any]) -> str:
-    """对工具名与规范化参数生成确定性 SHA-256 指纹。"""
-    canonical = json.dumps(
-        {"tool": tool_name, "params": params},
-        sort_keys=True,
-        ensure_ascii=False,
-        default=str,
-    )
+    """对工具名与规范化参数生成确定性 SHA-256 指纹（经 safe_json_dumps 严格清洗）。"""
+    canonical = safe_json_dumps({"tool": tool_name, "params": params}, sort_keys=True)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
@@ -117,11 +111,7 @@ class ArtifactStore:
             html_path = chart_builder(artifact_id, target_html)
 
         combined_hasher = hashlib.sha256()
-        combined_hasher.update(
-            json.dumps(summary_dict, sort_keys=True, ensure_ascii=False, default=str).encode(
-                "utf-8"
-            )
-        )
+        combined_hasher.update(safe_json_dumps(summary_dict, sort_keys=True).encode("utf-8"))
         combined_hasher.update(_hash_bytes_or_file(pq_path).encode("ascii"))
         combined_hasher.update(_hash_bytes_or_file(html_path).encode("ascii"))
         digest = combined_hasher.hexdigest()
@@ -146,7 +136,10 @@ class ArtifactStore:
         )
 
         json_path = art_dir / "artifact.json"
-        json_path.write_text(artifact.model_dump_json(indent=2), encoding="utf-8")
+        json_path.write_text(
+            safe_json_dumps(artifact.model_dump(), indent=2),
+            encoding="utf-8",
+        )
 
         with self.workspace._sqlite_conn() as conn:
             conn.execute(
@@ -182,12 +175,30 @@ def evaluate_scope_coverage(
     scope_params: list[Any] | None = None,
     assumed_complete: bool = False,
 ) -> tuple[CoverageStatus, int, list[str]]:
-    """统一评估当前查询范围下的覆盖完整性与流控丢弃行数。"""
+    """统一评估当前查询范围下的覆盖完整性、流控丢弃、短行补空、损坏拒收行与 PARTIAL_READY 轮次状态。"""
     files = workspace.list_source_files(run_ids=run_ids, source_type="L1_SRS")
+    failed_files = workspace.list_failed_files(run_ids=run_ids)
     if not files:
-        return "unknown", 0, ["No source files mounted for target runs."]
+        return "unknown", 0, ["No healthy source files mounted for target runs."]
 
     limitations: list[str] = []
+    total_rejected = sum(f.rejected_row_cnt for f in files)
+    total_short = sum(f.short_row_cnt for f in files)
+
+    if failed_files:
+        bad_names = ", ".join(Path(bf.input_path).name for bf in failed_files[:5])
+        limitations.append(
+            f"Run is PARTIAL_READY: {len(failed_files)} broken file(s) isolated ({bad_names})."
+        )
+    if total_rejected > 0:
+        limitations.append(
+            f"Files contain {total_rejected} unparseable rejected line(s) isolated in v_rejected_rows."
+        )
+    if total_short > 0:
+        limitations.append(
+            f"Files contain {total_short} short row(s) right-padded with NULL (SHORT_ROW_PADDED)."
+        )
+
     with workspace.connect_duckdb(run_ids=run_ids) as con:
         q = f"""
             SELECT
@@ -201,15 +212,16 @@ def evaluate_scope_coverage(
         flow_cnt = int(row[1]) if row else 0
 
     if total_cnt == 0:
-        return "unknown", 0, ["Target scope matched 0 records in audit view."]
-    if flow_cnt > 0:
-        if assumed_complete:
+        return "unknown", 0, limitations + ["Target scope matched 0 records in audit view."]
+
+    has_incomplete_source = (flow_cnt > 0) or (total_rejected > 0) or bool(failed_files)
+    if has_incomplete_source:
+        if flow_cnt > 0:
             limitations.append(
-                f"Scope includes {flow_cnt} TLV flow-control truncated rows (treated as assumed_complete by caller)."
+                f"Scope has {flow_cnt} TLV flow-control truncated rows."
             )
+        if assumed_complete:
             return "assumed_complete", flow_cnt, limitations
-        limitations.append(
-            f"Scope has {flow_cnt} TLV flow-control truncated rows; coverage downgraded to partial."
-        )
         return "partial", flow_cnt, limitations
+
     return "complete", 0, limitations

@@ -19,7 +19,7 @@ import yaml
 from srs_agent.data.workspace import Workspace
 from srs_agent.knowledge.playbook import load_all_playbooks
 from srs_agent.knowledge.store import KnowledgeStore
-from srs_agent.schemas import utc_now_iso
+from srs_agent.schemas import safe_json_dumps, utc_now_iso
 
 CaseDecision = Literal["approve", "reject", "revoke"]
 
@@ -168,7 +168,7 @@ class ExperienceCrystallizer:
                     resolved_title,
                     question,
                     expert_conclusion.strip(),
-                    json.dumps(artifact_ids),
+                    safe_json_dumps(artifact_ids),
                     propose_playbook_id,
                     pb_yaml_str,
                     now,
@@ -180,7 +180,7 @@ class ExperienceCrystallizer:
                 INSERT INTO kb_case_history (case_id, revision, action, actor, note, snapshot_json, created_at)
                 VALUES (?, 1, 'create_draft', ?, 'Created draft from verified analysis', ?, ?)
                 """,
-                (case_id, author, json.dumps(rec_snapshot, ensure_ascii=False), now),
+                (case_id, author, safe_json_dumps(rec_snapshot), now),
             )
 
         return self.get_case(case_id)
@@ -231,7 +231,7 @@ class ExperienceCrystallizer:
                 INSERT INTO kb_case_history (case_id, revision, action, actor, note, snapshot_json, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (case_id, next_rev, decision, reviewer, note, json.dumps(updated_row, ensure_ascii=False), now),
+                (case_id, next_rev, decision, reviewer, note, safe_json_dumps(updated_row), now),
             )
 
         case_rec = self.get_case(case_id)

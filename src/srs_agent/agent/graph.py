@@ -48,6 +48,8 @@ from srs_agent.schemas import (
     ScopeFilter,
     ToolArtifact,
     VerifiedClaim,
+    safe_json_dumps,
+    sanitize_json_value,
 )
 from srs_agent.tools import (
     analyze_ab_comparison,
@@ -671,7 +673,7 @@ class DiagnosticEngine:
                         ctx, goals, artifacts, messages, step_count, rejected_count, dup_streak, seen_fps, gate_dec
                     )
 
-                conv_payload = json.dumps(
+                conv_payload = safe_json_dumps(
                     {
                         "question": ctx.question,
                         "human_clarification": state.get("human_clarification"),
@@ -692,8 +694,7 @@ class DiagnosticEngine:
                             for a in artifacts
                         ],
                         "recent_feedback": messages[-4:],
-                    },
-                    ensure_ascii=False,
+                    }
                 )
 
                 try:
@@ -777,34 +778,39 @@ class DiagnosticEngine:
                     )
                     continue
 
-                # 分支 C：执行确定性领域工具
-                step_count += 1
-                tname = str(action.tool_name or "")
-                try:
-                    art = _dispatch_domain_tool(self.workspace, ctx, tname, action.arguments)
-                    if art.query_fingerprint in seen_fps:
+                # 分支 C：执行确定性领域工具（支持单轮多并行 tool_calls 顺序执行）
+                pending_calls = [(str(action.tool_name or ""), action.arguments)] + list(
+                    getattr(action, "extra_tool_calls", []) or []
+                )
+                for tname, targs in pending_calls:
+                    step_count += 1
+                    try:
+                        art = _dispatch_domain_tool(self.workspace, ctx, tname, targs)
+                        if art.query_fingerprint in seen_fps:
+                            dup_streak += 1
+                        else:
+                            dup_streak = 0
+                            seen_fps.add(art.query_fingerprint)
+                            artifacts.append(art)
+                        messages.append(
+                            {
+                                "role": "tool",
+                                "tool_name": tname,
+                                "artifact_id": art.artifact_id,
+                                "evidence_type": art.evidence_type,
+                            }
+                        )
+                    except (ValueError, KeyError, FileNotFoundError, RuntimeError) as exc:
                         dup_streak += 1
-                    else:
-                        dup_streak = 0
-                        seen_fps.add(art.query_fingerprint)
-                        artifacts.append(art)
-                    messages.append(
-                        {
-                            "role": "tool",
-                            "tool_name": tname,
-                            "artifact_id": art.artifact_id,
-                            "evidence_type": art.evidence_type,
-                        }
-                    )
-                except (ValueError, KeyError, FileNotFoundError, RuntimeError) as exc:
-                    dup_streak += 1
-                    messages.append(
-                        {
-                            "role": "tool_error",
-                            "tool_name": tname,
-                            "error": str(exc),
-                        }
-                    )
+                        messages.append(
+                            {
+                                "role": "tool_error",
+                                "tool_name": tname,
+                                "error": str(exc),
+                            }
+                        )
+                    if step_count >= ctx.budget.max_steps:
+                        break
 
         def node_synthesize_and_render(state: GraphRuntimeState) -> GraphRuntimeState:
             """节点 3：synthesize_and_render —— 单向冻结下核验数字/单位/覆盖语义（失败最多修复 2 次，否则降级 FACT_ONLY），Jinja2 确定性渲染。"""
@@ -851,13 +857,12 @@ class DiagnosticEngine:
             expert_acts: list[str] = []
 
             for _attempt in range(3):
-                bundle_str = json.dumps(
+                bundle_str = safe_json_dumps(
                     {
                         "question": ctx.question,
                         "artifacts": [a.model_dump() for a in artifacts],
                         "verifier_feedback": feedback_notes,
-                    },
-                    ensure_ascii=False,
+                    }
                 )
                 try:
                     draft = model.draft_synthesis(synthesizer_prompt, bundle_str)
@@ -943,20 +948,22 @@ class DiagnosticEngine:
             if isinstance(off_bd, dict) and float(off_bd.get("residual_unexplained_ratio") or 0.0) >= 0.10:
                 needs_handoff = True
 
-        return {
-            "context": ctx.model_dump(),
-            "goals": [g.model_dump() for g in goals],
-            "artifacts": [a.model_dump() for a in artifacts],
-            "messages": messages,
-            "step_count": step_count,
-            "rejected_count": rejected_count,
-            "duplicate_fp_streak": dup_streak,
-            "seen_fingerprints": sorted(seen_fps),
-            "stop_reason": gate_dec.stop_reason,
-            "force_fact_only": gate_dec.force_fact_only,
-            "is_frozen": True,
-            "needs_code_handoff": needs_handoff,
-        }
+        return sanitize_json_value(
+            {
+                "context": ctx.model_dump(),
+                "goals": [g.model_dump() for g in goals],
+                "artifacts": [a.model_dump() for a in artifacts],
+                "messages": messages,
+                "step_count": step_count,
+                "rejected_count": rejected_count,
+                "duplicate_fp_streak": dup_streak,
+                "seen_fingerprints": sorted(seen_fps),
+                "stop_reason": gate_dec.stop_reason,
+                "force_fact_only": gate_dec.force_fact_only,
+                "is_frozen": True,
+                "needs_code_handoff": needs_handoff,
+            }
+        )
 
     def run_diagnosis(
         self,
@@ -1059,10 +1066,7 @@ class DiagnosticEngine:
 
     def _persist_analysis_snapshot(self, analysis_id: str, payload: dict[str, Any]) -> Path:
         out_path = self.analyses_dir / f"{analysis_id}.json"
-        out_path.write_text(
-            json.dumps(payload, indent=2, ensure_ascii=False, default=str),
-            encoding="utf-8",
-        )
+        out_path.write_text(safe_json_dumps(payload, indent=2), encoding="utf-8")
         return out_path
 
     def load_analysis_snapshot(self, analysis_id: str) -> dict[str, Any]:

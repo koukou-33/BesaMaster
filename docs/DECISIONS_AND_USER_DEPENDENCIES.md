@@ -1,6 +1,6 @@
-# 开发自主决策记录与待确认依赖事项清单（v4.5）
+# 开发自主决策记录与待确认依赖事项清单（v4.7）
 
-本文档汇总了 `byAgyDev` 分支完成 **Phase 1 ～ Phase 5 非阻塞全栈开发** 期间所做的工程技术决策，以及后续投产实测前**需要你确认或提供外部输入**的具体事项。
+本文档汇总了 `byAgyDev` 分支完成 **Phase 1 ～ Phase 5 非阻塞全栈开发与 v4.7 实战数据流加固** 期间所做的工程技术决策，以及后续投产实测前**需要你确认或提供外部输入**的具体事项。
 
 ---
 
@@ -8,6 +8,7 @@
 
 | 阶段 | 核心能力状态 | 验证基准 |
 | --- | --- | --- |
+| **v4.7 实战数据流与 JSON 类型安全加固** | 已完成（单/多文件与文件夹混合展开 `input_resolver.py`、跨路径 SHA-256 幂等去重、单文件故障隔离与 `PARTIAL_READY`、4,186 列容错短行补空/超长截断/坏行隔离 `v_rejected_rows`、短行与 TLV 流控解耦、三道防线 JSON 类型消毒与全工程零裸 `json.dumps` 强制收敛、`deep-dive` 命令与多 `tool_calls` 兼容） | 混合输入/断电短行/断引号坏行/`Decimal`+`numpy`+`NaN`/`Inf` 全链路零崩溃回归验证通过 |
 | **Phase 1：数据底座、全量 WebGL 图与核心工具** | 已完成（4,186 列流式 ETL、重复列隔离、全空列裁剪、长数组 `LIST<FLOAT>` 折叠、流控最后非空 `crnti` 截断、`radio_slot` 回卷展开、独立离线 `Scattergl` 图、8 个核心工具与 CLI） | 416.7 MB（10 万行 × 4,186 列）导入无 OOM；10 万点全量 HTML 流畅导出；单点 `explain` 回查 **P95 = `45.59 ms`（< 100 ms）** |
 | **Phase 2：LangGraph 核心引擎与确定性闭环** | 已完成（3 节点单向主图、`SqliteSaver` 断点持久化、HITL `interrupt/resume`、4 类 YAML 剧本、纯 Python `Closure Gate`、单向冻结 `Verifier` 与 Jinja2 报告） | 4 大场景端到端闭环；Mock 偷懒早停 100% 驳回；捏造数值被拦截并安全降级 `FACT_ONLY_NEED_EXPERT` |
 | **Phase 3：混合检索、经验飞轮与开发者工作台** | 已完成（按 `source_type` 强隔离的 SQLite FTS5 + 256 维本地向量 RRF 混合检索、6 维视觉对比无损降级、`DRAFT -> APPROVE / REVOKE` 乐观锁案例审核飞轮、Streamlit 四页签工作台） | `l2_537` 与 `l1_srs` 零跨源污染；未知问题固化新 Playbook 后免改代码二次提问自动命中 |

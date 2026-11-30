@@ -19,7 +19,7 @@ from srs_agent.data.etl_srs import PARQUET_ROW_GROUP_SIZE, compute_file_sha256
 from srs_agent.data.header_norm import detect_csv_encoding_and_headers
 from srs_agent.data.time_align import assign_segment_ids, parse_event_epoch_sec
 from srs_agent.data.workspace import SourceFileRecord, Workspace, encode_record_id
-from srs_agent.schemas import RunMount, utc_now_iso
+from srs_agent.schemas import RunMount, safe_json_dumps, utc_now_iso
 
 
 def ingest_l2_537_csv(
@@ -183,11 +183,18 @@ def ingest_l2_537_csv(
         total_rows=n,
         valid_rows=len(valid_slots),
         flow_dropped_rows=0,
+        short_row_cnt=0,
+        extra_col_row_cnt=0,
+        rejected_row_cnt=0,
         align_status="aligned",
-        column_profile_json=f'{{"total_columns": {len(raw_headers)}, "source_type": "L2_537"}}',
+        column_profile_json=safe_json_dumps(
+            {"total_columns": len(raw_headers), "source_type": "L2_537"}
+        ),
         main_parquet_path=str(pq_path),
         arrays_parquet_path=None,
         coverage_parquet_path=str(cov_path),
+        rejects_parquet_path=None,
+        source_aliases_json=safe_json_dumps([str(path)]),
         created_at=utc_now_iso(),
     )
     workspace.register_source_file(rec)

@@ -1,17 +1,25 @@
-"""单源 L1 SRS 流式 ETL：全量扫描全空列裁剪、长数组折叠、单文件流控清洗、覆盖窗与有序 Parquet 落盘。"""
+"""单源 L1 SRS 宽容流式 ETL（v4.7 规范）：
+1. 支持单/多文件与文件夹混合路径输入（input_resolver）、跨路径 SHA-256 去重与单坏文件隔离（PARTIAL_READY）；
+2. 异常短行 / 多列 / 损坏行鲁棒解析：
+   - COMPLETE: 列数等于表头；
+   - SHORT_ROW_PADDED: 列数少于表头，右侧自动补 NULL（缺尾部字段且 crnti 存在时正常参与统计，不误杀流控；缺头部致 crnti 为空时触发流控截断）；
+   - EXTRA_COLS_TRUNCATED: 列数超出表头，截断尾部多余列；
+   - UNPARSEABLE_REJECTED: 引号损坏、乱码或二进制坏行，捕获入独立 rejects.parquet 审计表，且按原始 file_row_id 间隙自动打断相邻 uwTtiCnt1 流控块；
+3. 全量扫描全空列裁剪、长数组原生 LIST<FLOAT> 折叠、显式非 DECIMAL 标准数值类型按 (run_id, radio_slot) 有序落盘。
+"""
 
 from __future__ import annotations
 
+import csv
 import hashlib
-import json
 import math
-from dataclasses import dataclass
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pyarrow as pa
-import pyarrow.csv as pacsv
 import pyarrow.parquet as pq
 
 from srs_agent.data.header_norm import (
@@ -19,6 +27,7 @@ from srs_agent.data.header_norm import (
     detect_csv_encoding_and_headers,
     normalize_srs_headers,
 )
+from srs_agent.data.input_resolver import resolve_input_paths
 from srs_agent.data.time_align import (
     ShardAnchor,
     align_run_shards,
@@ -32,11 +41,16 @@ from srs_agent.data.workspace import (
     parse_column_profile,
 )
 from srs_agent.knowledge.catalog import FieldCatalog, load_field_catalog
-from srs_agent.schemas import ColumnProfileEntry, RunMount, utc_now_iso
+from srs_agent.schemas import (
+    ColumnProfileEntry,
+    CsvStructureStatus,
+    RunMount,
+    RunStatus,
+    safe_json_dumps,
+    utc_now_iso,
+)
 
-CSV_STREAM_BLOCK_BYTES = 8 * 1024 * 1024  # 8MB C++ SIMD 流式分块（200MB CSV 内存峰值可控）
-PARQUET_ROW_GROUP_SIZE = 16_384           # 兼顾 ZSTD 压缩率与单点 Row Group Min/Max 剪枝 <100ms
-
+PARQUET_ROW_GROUP_SIZE = 16_384  # 兼顾 ZSTD 压缩率与单点 Row Group Min/Max 剪枝 <100ms
 STRING_SCALAR_COLS = {"uwTag1", "uwDate", "uwTime"}
 
 
@@ -48,6 +62,9 @@ class IngestSummary:
     total_rows: int
     valid_rows: int
     flow_dropped_rows: int
+    short_row_cnt: int
+    extra_col_row_cnt: int
+    rejected_row_cnt: int
     kept_main_columns: int
     dropped_null_columns: int
     kept_array_families: list[str]
@@ -55,6 +72,19 @@ class IngestSummary:
     coverage_status: str
     main_parquet_path: str
     arrays_parquet_path: str | None
+    rejects_parquet_path: str | None = None
+
+
+@dataclass
+class BatchIngestResult:
+    """混合路径批量导入汇总结果（支持 PARTIAL_READY 部分成功容错）。"""
+
+    run_id: str
+    run_status: RunStatus
+    ingested_files: list[IngestSummary] = field(default_factory=list)
+    deduplicated_paths: list[tuple[str, str]] = field(default_factory=list)
+    ignored_dir_files: list[str] = field(default_factory=list)
+    failed_files: list[dict[str, str]] = field(default_factory=list)
 
 
 def compute_file_sha256(path: Path) -> str:
@@ -65,35 +95,120 @@ def compute_file_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def _safe_int_list(values: list[Any]) -> list[int | None]:
-    out: list[int | None] = []
-    for v in values:
-        if v is None:
-            out.append(None)
-            continue
-        s = str(v).strip()
-        if not s:
-            out.append(None)
-            continue
-        try:
-            if s.lower().startswith("0x"):
-                out.append(int(s, 16))
+@dataclass(frozen=True)
+class _RejectedLineInfo:
+    file_row_id: int
+    error_type: str
+    error_message: str
+    raw_preview: str
+
+
+def _iter_tolerant_csv_rows(
+    path: Path,
+    encoding: str,
+    expected_cols: int,
+) -> Iterator[tuple[int, list[str] | None, CsvStructureStatus, _RejectedLineInfo | None]]:
+    """逐物理行宽容流式读取大宽表 CSV：
+    - 绝不因单行乱码、坏引号或短行/超列中止整份文件；
+    - 无引号常规数据行走 C 级 str.split(',') 快路径；含引号行走 csv.reader(..., strict=True) 单行隔离解析。
+    """
+    codec = "utf-8-sig" if encoding.lower() in ("utf8", "utf-8", "utf-8-sig") else encoding
+    with path.open("rb", buffering=4 * 1024 * 1024) as fh:
+        # 跳过首行表头
+        _ = fh.readline()
+        row_num = 0
+        for raw_bytes in fh:
+            stripped_bytes = raw_bytes.rstrip(b"\r\n")
+            if not stripped_bytes:
+                continue
+            row_num += 1
+
+            if b"\x00" in stripped_bytes:
+                preview = stripped_bytes[:160].decode("latin1", errors="replace")
+                yield (
+                    row_num,
+                    None,
+                    "UNPARSEABLE_REJECTED",
+                    _RejectedLineInfo(
+                        file_row_id=row_num,
+                        error_type="BINARY_NUL_BYTE",
+                        error_message="Line contains binary NUL byte corruption.",
+                        raw_preview=preview,
+                    ),
+                )
+                continue
+
+            try:
+                line_str = stripped_bytes.decode(codec, errors="strict")
+            except UnicodeDecodeError as exc:
+                preview = stripped_bytes[:160].decode("latin1", errors="replace")
+                yield (
+                    row_num,
+                    None,
+                    "UNPARSEABLE_REJECTED",
+                    _RejectedLineInfo(
+                        file_row_id=row_num,
+                        error_type="UNICODE_DECODE_ERROR",
+                        error_message=str(exc),
+                        raw_preview=preview,
+                    ),
+                )
+                continue
+
+            if '"' not in line_str:
+                actual_len = line_str.count(",") + 1
+                trimmed = line_str.rstrip(",")
+                fields = trimmed.split(",") if trimmed else []
             else:
-                out.append(int(float(s)))
-        except ValueError:
-            out.append(None)
-    return out
+                try:
+                    fields = next(csv.reader([line_str], strict=True))
+                except csv.Error as exc:
+                    yield (
+                        row_num,
+                        None,
+                        "UNPARSEABLE_REJECTED",
+                        _RejectedLineInfo(
+                            file_row_id=row_num,
+                            error_type="CSV_QUOTE_MALFORMED",
+                            error_message=str(exc),
+                            raw_preview=line_str[:160],
+                        ),
+                    )
+                    continue
+                actual_len = len(fields)
+
+            if actual_len == expected_cols:
+                yield (row_num, fields, "COMPLETE", None)
+            elif actual_len < expected_cols:
+                yield (row_num, fields, "SHORT_ROW_PADDED", None)
+            else:
+                yield (row_num, fields[:expected_cols], "EXTRA_COLS_TRUNCATED", None)
+
+
+def _safe_int_val(val: str | None) -> int | None:
+    if val is None:
+        return None
+    s = val.strip()
+    if not s:
+        return None
+    try:
+        if s.lower().startswith("0x"):
+            return int(s, 16)
+        return int(float(s))
+    except ValueError:
+        return None
 
 
 def _compute_flow_control_mask(
+    file_row_ids: list[int],
     tti_cnts: list[int | None],
     crntis: list[int | None],
 ) -> tuple[np.ndarray, list[tuple[int, int, bool, int]]]:
-    """L1 单文件流控规则：同连续 uwTtiCnt1 块内若出现空 crnti，剔除最后一条非空 crnti 及其后所有行。
-
-    返回：
-      - dropped_mask: shape (N,) bool
-      - block_summaries: list of (start_idx, end_idx_inclusive, has_truncation, dropped_cnt)
+    """L1 单文件流控规则（与短行及损坏行精确解耦）：
+    1. 连续块定义：不仅 uwTtiCnt1 相等，且原始 file_row_id 必须严格连续（file_row_ids[i] == file_row_ids[i-1] + 1）；
+       若中间存在 UNPARSEABLE_REJECTED 损坏行产生行号间隙，自动打断流控块，绝不跨损坏行拼块！
+    2. 仅缺尾部字段但 crnti 非空的短行（SHORT_ROW_PADDED）视为有效，不触发流控截断；
+    3. 块内一旦出现空 crnti，将该块内最后一条非空 crnti 行及其后所有行标记为 INVALID_FLOW_CTRL。
     """
     n = len(crntis)
     dropped = np.zeros(n, dtype=bool)
@@ -103,7 +218,12 @@ def _compute_flow_control_mask(
 
     b_start = 0
     for i in range(1, n + 1):
-        if i == n or tti_cnts[i] != tti_cnts[b_start]:
+        is_end = (
+            i == n
+            or tti_cnts[i] != tti_cnts[b_start]
+            or file_row_ids[i] != file_row_ids[i - 1] + 1
+        )
+        if is_end:
             b_end = i - 1
             has_null_crnti = False
             last_non_null_idx = -1
@@ -115,11 +235,9 @@ def _compute_flow_control_mask(
 
             if has_null_crnti:
                 if last_non_null_idx == -1:
-                    # 整块 crnti 全空：全部排除
                     dropped[b_start : b_end + 1] = True
                     drop_cnt = b_end - b_start + 1
                 else:
-                    # TLV 尾部截断无法确认最后一条非空记录从何处损坏：连同最后一条非空 crnti 及其后全剔除
                     dropped[last_non_null_idx : b_end + 1] = True
                     drop_cnt = b_end - last_non_null_idx + 1
                 blocks.append((b_start, b_end, True, int(drop_cnt)))
@@ -136,8 +254,9 @@ def _build_coverage_windows(
     cell_keys: list[str],
     radio_slots: list[int | None],
     blocks: list[tuple[int, int, bool, int]],
+    rejected_row_cnt: int = 0,
 ) -> pa.Table:
-    """将流控块检查结果映射为左闭右开 [window_start_slot, window_end_slot) 覆盖窗口表。"""
+    """将流控块与拒收行结果映射为左闭右开 [window_start_slot, window_end_slot) 覆盖窗口表。"""
     rows_run: list[str] = []
     rows_src: list[str] = []
     rows_dom: list[str] = []
@@ -148,7 +267,6 @@ def _build_coverage_windows(
     rows_dropped: list[int] = []
     rows_note: list[str] = []
 
-    # 按 (domain_id, cell_key) 聚合块级覆盖状态，合并相邻同状态窗口
     per_entity_blocks: dict[tuple[str, str], list[tuple[int, int, str, int]]] = {}
     for b_start, b_end, has_trunc, drop_cnt in blocks:
         by_dc: dict[tuple[str, str], list[int]] = {}
@@ -158,7 +276,7 @@ def _build_coverage_windows(
                 by_dc.setdefault((domain_ids[r], cell_keys[r]), []).append(int(rs))
         for dc_key, slots in by_dc.items():
             s_min = min(slots)
-            s_max = max(slots) + 1  # 左闭右开 [start, end)
+            s_max = max(slots) + 1
             st = "partial" if has_trunc else "complete"
             per_entity_blocks.setdefault(dc_key, []).append(
                 (s_min, s_max, st, drop_cnt if has_trunc else 0)
@@ -172,7 +290,6 @@ def _build_coverage_windows(
                 merged.append([w_s, w_e, st, d_cnt])
                 continue
             prev = merged[-1]
-            # 同状态且紧邻/重叠时合并；若 partial 与 complete 时间窗重叠，保守优先标为 partial
             if prev[2] == st and w_s <= prev[1] + 40:
                 prev[1] = max(prev[1], w_e)
                 prev[3] += d_cnt
@@ -184,17 +301,21 @@ def _build_coverage_windows(
                 merged.append([w_s, w_e, st, d_cnt])
 
         for w_s, w_e, st, d_cnt in merged:
+            final_st = "partial" if (rejected_row_cnt > 0 and st == "complete") else st
             rows_run.append(run_id)
             rows_src.append("L1_SRS")
             rows_dom.append(dom_id)
             rows_cell.append(c_key)
             rows_start.append(int(w_s))
             rows_end.append(int(w_e))
-            rows_status.append(str(st))
+            rows_status.append(str(final_st))
             rows_dropped.append(int(d_cnt))
-            rows_note.append(
-                "tlv_flow_ctrl_truncated" if st == "partial" else "clean_tti_blocks"
+            note = (
+                "tlv_flow_ctrl_truncated"
+                if st == "partial"
+                else ("contains_rejected_corrupt_lines" if rejected_row_cnt > 0 else "clean_tti_blocks")
             )
+            rows_note.append(note)
 
     schema = pa.schema(
         [
@@ -258,7 +379,7 @@ def _parse_numeric_column(
     str_values: list[str | None],
     dtype_hint: str,
 ) -> tuple[list[float | int | None], bool]:
-    """将字符串列安全解析为 int64 或 float64，若包含无法解析的非空字符串则回退保留字符串。"""
+    """将字符串列安全解析为标准 int64 或 float64（禁止产生 DECIMAL）；若含非数字符号则回退字符串。"""
     want_int = dtype_hint.startswith("int")
     parsed: list[float | int | None] = [None] * len(str_values)
     saw_float = not want_int
@@ -325,18 +446,26 @@ def ingest_srs_csv(
     workspace: Workspace,
     explicit_encoding: str | None = None,
     catalog: FieldCatalog | None = None,
+    source_aliases: list[str] | None = None,
 ) -> IngestSummary:
-    """流式导入单份 L1 NR_SRS CSV 并落盘主表、可选长数组附表与覆盖窗口表。"""
+    """宽容流式导入单份 L1 NR_SRS CSV，落盘主表、可选长数组附表、拒收行隔离表与覆盖窗口表。"""
     path = Path(csv_path).expanduser().resolve()
     if not path.exists():
         raise FileNotFoundError(f"CSV file does not exist: {path}")
+    if path.stat().st_size == 0:
+        raise ValueError(f"CSV file is empty (0 bytes): {path}")
 
     cat = catalog or load_field_catalog("l1_srs", "v1")
-    workspace.ensure_run(run_mount)
+    aliases = source_aliases or [str(path)]
+    mount_with_path = run_mount.model_copy(
+        update={"input_paths": list(dict.fromkeys(list(run_mount.input_paths) + aliases))}
+    )
+    workspace.ensure_run(mount_with_path)
 
     sha256 = compute_file_sha256(path)
     existing = workspace.find_existing_file(run_mount.run_id, sha256)
     if existing is not None:
+        workspace.append_file_aliases(existing.file_id, aliases)
         prof = parse_column_profile(existing)
         return IngestSummary(
             file_id=existing.file_id,
@@ -345,6 +474,9 @@ def ingest_srs_csv(
             total_rows=existing.total_rows,
             valid_rows=existing.valid_rows,
             flow_dropped_rows=existing.flow_dropped_rows,
+            short_row_cnt=existing.short_row_cnt,
+            extra_col_row_cnt=existing.extra_col_row_cnt,
+            rejected_row_cnt=existing.rejected_row_cnt,
             kept_main_columns=int(prof.get("kept_main_columns", 0)),
             dropped_null_columns=int(prof.get("dropped_null_columns", 0)),
             kept_array_families=list(prof.get("kept_array_families", [])),
@@ -352,65 +484,93 @@ def ingest_srs_csv(
             coverage_status=str(prof.get("overall_coverage_status", "complete")),
             main_parquet_path=existing.main_parquet_path,
             arrays_parquet_path=existing.arrays_parquet_path,
+            rejects_parquet_path=existing.rejects_parquet_path,
         )
 
     enc, raw_headers = detect_csv_encoding_and_headers(path, explicit_encoding=explicit_encoding)
+    if len(raw_headers) < 12:
+        raise ValueError(
+            f"Invalid NR_SRS header in {path.name}: only {len(raw_headers)} columns found."
+        )
+
     plan: HeaderPlan = normalize_srs_headers(raw_headers, catalog=cat, encoding=enc)
     norm_names = plan.normalized_names
     n_cols = plan.total_columns
+    name_to_idx = {name: idx for idx, name in enumerate(norm_names)}
 
-    # Pass 1：C++ PyArrow 流式全量扫描（零采样），统计每列非空行数并抽取时间/身份/流控锚点列
-    non_null_counts = np.zeros(n_cols, dtype=np.int64)
-    coord_col_names = {
-        "uwTtiCnt1",
-        "uwDate",
-        "uwTime",
-        "logicCellId",
-        "frmNum",
-        "subFrmNum",
-        "slotId",
-        "crnti",
-        "l2PhyCellInst",
-        "resourceId",
-    }
-    present_coords = [c for c in coord_col_names if c in set(norm_names)]
-    coord_buffers: dict[str, list[Any]] = {c: [] for c in present_coords}
+    # Pass 1：流式全量宽容扫描（零采样），统计每列非空行数、识别短行/超列/损坏行并抽取坐标列
+    non_null_counts = [0] * n_cols
 
-    py_encoding = "utf8" if enc.lower().replace("-", "") in ("utf8", "utf8sig") else enc
-    read_opts_p1 = pacsv.ReadOptions(
-        column_names=norm_names,
-        skip_rows=1,
-        block_size=CSV_STREAM_BLOCK_BYTES,
-        encoding=py_encoding,
-    )
-    conv_opts_p1 = pacsv.ConvertOptions(
-        column_types={name: pa.string() for name in norm_names},
-        strings_can_be_null=True,
-        quoted_strings_can_be_null=True,
-    )
+    accepted_row_ids: list[int] = []
+    struct_statuses: list[str] = []
+    rejected_items: list[_RejectedLineInfo] = []
+    short_row_cnt = 0
+    extra_col_row_cnt = 0
 
-    total_rows = 0
-    with pacsv.open_csv(path, read_options=read_opts_p1, convert_options=conv_opts_p1) as reader:
-        for batch in reader:
-            b_len = batch.num_rows
-            total_rows += b_len
-            for col_idx in range(n_cols):
-                arr = batch.column(col_idx)
-                non_null_counts[col_idx] += b_len - arr.null_count
-            for cname in present_coords:
-                coord_buffers[cname].extend(batch.column(cname).to_pylist())
+    idx_tti = name_to_idx.get("uwTtiCnt1")
+    idx_date = name_to_idx.get("uwDate")
+    idx_time = name_to_idx.get("uwTime")
+    idx_cell = name_to_idx.get("logicCellId")
+    idx_inst = name_to_idx.get("l2PhyCellInst")
+    idx_frm = name_to_idx.get("frmNum")
+    idx_sub = name_to_idx.get("subFrmNum")
+    idx_slot = name_to_idx.get("slotId")
+    idx_crnti = name_to_idx.get("crnti")
+    idx_res = name_to_idx.get("resourceId")
 
-    # 决定与同 run 既有分片的跨文件周期对齐偏移
-    tti_cnts = _safe_int_list(coord_buffers.get("uwTtiCnt1", [None] * total_rows))
-    uw_dates = coord_buffers.get("uwDate", [None] * total_rows)
-    uw_times = coord_buffers.get("uwTime", [None] * total_rows)
-    logic_cells = _safe_int_list(coord_buffers.get("logicCellId", [None] * total_rows))
-    phy_insts = _safe_int_list(coord_buffers.get("l2PhyCellInst", [None] * total_rows))
-    frm_nums = _safe_int_list(coord_buffers.get("frmNum", [None] * total_rows))
-    sub_frm_nums = _safe_int_list(coord_buffers.get("subFrmNum", [None] * total_rows))
-    slot_ids = _safe_int_list(coord_buffers.get("slotId", [None] * total_rows))
-    crntis = _safe_int_list(coord_buffers.get("crnti", [None] * total_rows))
-    res_ids = _safe_int_list(coord_buffers.get("resourceId", [None] * total_rows))
+    tti_cnts: list[int | None] = []
+    uw_dates: list[str | None] = []
+    uw_times: list[str | None] = []
+    logic_cells: list[int | None] = []
+    phy_insts: list[int | None] = []
+    frm_nums: list[int | None] = []
+    sub_frm_nums: list[int | None] = []
+    slot_ids: list[int | None] = []
+    crntis: list[int | None] = []
+    res_ids: list[int | None] = []
+
+    def _get_cell(f_list: list[str], c_idx: int | None) -> str | None:
+        if c_idx is None or c_idx >= len(f_list):
+            return None
+        val = f_list[c_idx].strip()
+        return val if val else None
+
+    for phys_row_id, fields, st_status, rej_info in _iter_tolerant_csv_rows(path, enc, n_cols):
+        if rej_info is not None or fields is None:
+            if rej_info is not None:
+                rejected_items.append(rej_info)
+            continue
+
+        accepted_row_ids.append(phys_row_id)
+        struct_statuses.append(st_status)
+        if st_status == "SHORT_ROW_PADDED":
+            short_row_cnt += 1
+        elif st_status == "EXTRA_COLS_TRUNCATED":
+            extra_col_row_cnt += 1
+
+        # 仅遍历该行实际存在的列并更新非空计数（短行缺失的右侧尾部天然视为 NULL）
+        for c_i, cell_txt in enumerate(fields):
+            if cell_txt and not cell_txt.isspace():
+                non_null_counts[c_i] += 1
+
+        tti_cnts.append(_safe_int_val(_get_cell(fields, idx_tti)))
+        uw_dates.append(_get_cell(fields, idx_date))
+        uw_times.append(_get_cell(fields, idx_time))
+        logic_cells.append(_safe_int_val(_get_cell(fields, idx_cell)))
+        phy_insts.append(_safe_int_val(_get_cell(fields, idx_inst)))
+        frm_nums.append(_safe_int_val(_get_cell(fields, idx_frm)))
+        sub_frm_nums.append(_safe_int_val(_get_cell(fields, idx_sub)))
+        slot_ids.append(_safe_int_val(_get_cell(fields, idx_slot)))
+        crntis.append(_safe_int_val(_get_cell(fields, idx_crnti)))
+        res_ids.append(_safe_int_val(_get_cell(fields, idx_res)))
+
+    accepted_rows = len(accepted_row_ids)
+    rejected_row_cnt = len(rejected_items)
+    total_physical_rows = accepted_rows + rejected_row_cnt
+    if accepted_rows == 0:
+        raise ValueError(
+            f"CSV {path.name} contains zero parseable data rows (rejected={rejected_row_cnt})."
+        )
 
     provisional_tl = unroll_single_file_slots(
         frm_nums=frm_nums,
@@ -424,7 +584,6 @@ def ingest_srs_csv(
     file_seq = workspace.allocate_next_file_seq()
     file_id = f"f_{file_seq:04d}_{sha256[:8]}"
 
-    # 若同一 run 已挂载前置分片，执行跨分片整数周期校准
     prior_files = workspace.list_source_files(run_ids=[run_mount.run_id], source_type="L1_SRS")
     valid_slot_idxs = [i for i, m in enumerate(provisional_tl.slot_in_cycles) if m is not None]
     cur_anchor = ShardAnchor(
@@ -447,7 +606,9 @@ def ingest_srs_csv(
 
     cycle_offset = 0
     dom_prefix = "dom"
-    align_status = "aligned" if valid_slot_idxs and not provisional_tl.break_row_indices else "local_only"
+    align_status = (
+        "aligned" if valid_slot_idxs and not provisional_tl.break_row_indices else "local_only"
+    )
     if cur_anchor.start_epoch is None:
         align_status = "local_only"
 
@@ -492,8 +653,7 @@ def ingest_srs_csv(
         else provisional_tl
     )
 
-    file_row_ids = list(range(1, total_rows + 1))
-    record_ids = [encode_record_id(file_seq, r_id) for r_id in file_row_ids]
+    record_ids = [encode_record_id(file_seq, r_id) for r_id in accepted_row_ids]
     cell_keys = [
         f"cell_{lc if lc is not None else 'na'}_{pi}"
         if pi is not None
@@ -501,13 +661,19 @@ def ingest_srs_csv(
         for lc, pi in zip(logic_cells, phy_insts, strict=False)
     ]
 
-    flow_dropped_mask, flow_blocks = _compute_flow_control_mask(tti_cnts, crntis)
+    flow_dropped_mask, flow_blocks = _compute_flow_control_mask(
+        accepted_row_ids, tti_cnts, crntis
+    )
+    flow_statuses = [
+        "INVALID_FLOW_CTRL" if is_drop else "VALID" for is_drop in flow_dropped_mask
+    ]
+
     segment_ids = assign_segment_ids(
         domain_ids=timeline.domain_ids,
         cell_keys=cell_keys,
         crntis=crntis,
         radio_slots=timeline.radio_slots,
-        file_row_ids=file_row_ids,
+        file_row_ids=accepted_row_ids,
         max_gap_slots=workspace.settings.segment_max_gap_slots,
     )
 
@@ -517,6 +683,7 @@ def ingest_srs_csv(
         cell_keys=cell_keys,
         radio_slots=timeline.radio_slots,
         blocks=flow_blocks,
+        rejected_row_cnt=rejected_row_cnt,
     )
 
     # 决定主表保留列与附表保留长数组列族（全空列裁剪，核心白名单永不裁剪）
@@ -544,7 +711,7 @@ def ingest_srs_csv(
                 target = "dropped"
                 dropped_null_count += 1
             else:
-                status = "AVAILABLE" if nn == total_rows and total_rows > 0 else "PARTIAL_NULL"
+                status = "AVAILABLE" if (nn == accepted_rows and accepted_rows > 0) else "PARTIAL_NULL"
                 target = "arrays_list"
                 keep_array_member_cols.append(col.normalized_name)
         else:
@@ -553,7 +720,7 @@ def ingest_srs_csv(
                 target = "dropped"
                 dropped_null_count += 1
             else:
-                status = "AVAILABLE" if (nn == total_rows and total_rows > 0) else "PARTIAL_NULL"
+                status = "AVAILABLE" if (nn == accepted_rows and accepted_rows > 0) else "PARTIAL_NULL"
                 target = col.storage_target
                 keep_main_cols.append(col.normalized_name)
 
@@ -566,53 +733,54 @@ def ingest_srs_csv(
                 storage_target=target,  # type: ignore[arg-type]
                 status=status,  # type: ignore[arg-type]
                 non_null_count=nn,
-                total_rows=total_rows,
+                total_rows=accepted_rows,
                 data_level=fspec.data_level,
                 unit=fspec.unit,
             ).model_dump()
         )
 
-    # Pass 2：仅读取非空保留列与非空长数组成员列（自动跳过 3800+ 全空列，极速低内存）
+    # Pass 2：仅按精确列序号提取保留的非空列与长数组成员列（短行右侧缺失列天然赋 None，极速低内存）
     needed_pass2 = keep_main_cols + keep_array_member_cols
-    read_opts_p2 = pacsv.ReadOptions(
-        column_names=norm_names,
-        skip_rows=1,
-        block_size=CSV_STREAM_BLOCK_BYTES,
-        encoding=py_encoding,
-    )
-    conv_opts_p2 = pacsv.ConvertOptions(
-        include_columns=needed_pass2,
-        column_types={name: pa.string() for name in needed_pass2},
-        strings_can_be_null=True,
-        quoted_strings_can_be_null=True,
-    )
-    raw_pass2_table = pacsv.read_csv(path, read_options=read_opts_p2, convert_options=conv_opts_p2)
+    needed_indices = [name_to_idx[cname] for cname in needed_pass2]
+    extracted_buffers: dict[str, list[str | None]] = {
+        cname: [None] * accepted_rows for cname in needed_pass2
+    }
 
-    # 计算按 (radio_slot NULLS LAST, file_row_id) 的确定性全局排序索引
+    acc_cursor = 0
+    for _, fields, _, rej_info in _iter_tolerant_csv_rows(path, enc, n_cols):
+        if rej_info is not None or fields is None:
+            continue
+        flen = len(fields)
+        for cname, c_idx in zip(needed_pass2, needed_indices, strict=False):
+            if c_idx < flen:
+                cell_v = fields[c_idx]
+                if cell_v and not cell_v.isspace():
+                    extracted_buffers[cname][acc_cursor] = cell_v
+        acc_cursor += 1
+
     sort_keys = np.array(
         [
             (
                 timeline.radio_slots[i] if timeline.radio_slots[i] is not None else (1 << 60),
-                file_row_ids[i],
+                accepted_row_ids[i],
             )
-            for i in range(total_rows)
+            for i in range(accepted_rows)
         ],
         dtype=[("rslot", np.int64), ("frow", np.int64)],
     )
     order_idx = np.argsort(sort_keys, order=("rslot", "frow"))
 
-    # 质量标记与清洗
-    is_valid_ue_layer = np.ones(total_rows, dtype=bool)
-    has_sentinel = np.zeros(total_rows, dtype=bool)
-    is_extreme = np.zeros(total_rows, dtype=bool)
-    has_cross_res_conflict = np.zeros(total_rows, dtype=bool)
-    sentinel_audit: list[dict[str, Any]] = [{} for _ in range(total_rows)]
+    is_valid_ue_layer = np.ones(accepted_rows, dtype=bool)
+    has_sentinel = np.zeros(accepted_rows, dtype=bool)
+    is_extreme = np.zeros(accepted_rows, dtype=bool)
+    has_cross_res_conflict = np.zeros(accepted_rows, dtype=bool)
+    sentinel_audit: list[dict[str, Any]] = [{} for _ in range(accepted_rows)]
 
     parsed_main_cols: dict[str, pa.Array] = {}
     candidate_levels: dict[str, str] = {}
 
     for cname in keep_main_cols:
-        raw_list: list[str | None] = raw_pass2_table.column(cname).to_pylist()
+        raw_list = extracted_buffers[cname]
         fspec = cat.get_field_spec(cname)
 
         if cname in STRING_SCALAR_COLS or fspec.dtype == "string":
@@ -626,7 +794,6 @@ def ingest_srs_csv(
             parsed_main_cols[cname] = pa.array(cleaned_str, type=pa.string())
             continue
 
-        # 1) ueLayerNum 合法集合校验
         if cname == "ueLayerNum" and fspec.allowed_values:
             allowed_set = set(fspec.allowed_values)
             for i, v in enumerate(vals):
@@ -635,7 +802,6 @@ def ingest_srs_csv(
                     has_sentinel[i] = True
                     sentinel_audit[i][cname] = v
 
-        # 2) 哨兵无效值（-32768 / 65535 / NaN / Inf）剔除为 NULL，物理极端值保留并打标
         sentinels = set(fspec.sentinel_values) | {-32768.0, -32768}
         ext_bounds = fspec.extreme_bounds
         for i, v in enumerate(vals):
@@ -652,11 +818,9 @@ def ingest_srs_csv(
                 if (low_b is not None and fv <= low_b) or (high_b is not None and fv >= high_b):
                     is_extreme[i] = True
 
-        # 3) 小区级共享配置 BRACKET_EQUAL 连续同值段补齐
-        if fspec.cell_continuity_fill and total_rows > 2:
+        if fspec.cell_continuity_fill and accepted_rows > 2:
             _bracket_equal_fill_inplace(vals, timeline.domain_ids, cell_keys, order_idx)
 
-        # 4) 用户级字段同轮发块跨 resourceId 冲突检测
         if fspec.data_level == "ue" and cname != "crnti":
             by_tti: dict[tuple[str, int], set[Any]] = {}
             by_tti_rows: dict[tuple[str, int], list[int]] = {}
@@ -674,12 +838,12 @@ def ingest_srs_csv(
                     for r_idx in by_tti_rows[k]:
                         has_cross_res_conflict[r_idx] = True
 
-        # 5) 未知字段体检建议
         if not fspec.is_mapped and fspec.data_level == "unknown":
             cand = _infer_candidate_data_level(vals, segment_ids, tti_cnts, res_ids)
             if cand is not None:
                 candidate_levels[cname] = cand
 
+        # 防线 1（ETL 源头收敛）：显式锁定为标准 int64 或 float64，彻底禁止生成 DECIMAL 类型列
         is_all_int = all((v is None or isinstance(v, int)) for v in vals)
         arr_type = pa.int64() if is_all_int else pa.float64()
         parsed_main_cols[cname] = pa.array(vals, type=arr_type)
@@ -690,7 +854,7 @@ def ingest_srs_csv(
                 entry["candidate_data_level"] = candidate_levels[entry["normalized_name"]]
 
     drop_reasons: list[str | None] = []
-    for i in range(total_rows):
+    for i in range(accepted_rows):
         if flow_dropped_mask[i]:
             drop_reasons.append("INVALID_FLOW_CTRL")
         elif not is_valid_ue_layer[i]:
@@ -701,21 +865,22 @@ def ingest_srs_csv(
             drop_reasons.append(None)
 
     sentinel_jsons: list[str | None] = [
-        json.dumps(d, ensure_ascii=False) if d else None for d in sentinel_audit
+        safe_json_dumps(d) if d else None for d in sentinel_audit
     ]
 
-    # 组装主表（8 个统一系统坐标列置顶 + 派生时间辅助列 + 质量审计列 + 业务非空列），按 order_idx 排序写出
     sys_and_audit_fields: list[tuple[str, pa.Array]] = [
         ("record_id", pa.array(record_ids, type=pa.int64())),
-        ("run_id", pa.array([run_mount.run_id] * total_rows, type=pa.string())),
-        ("file_id", pa.array([file_id] * total_rows, type=pa.string())),
-        ("file_row_id", pa.array(file_row_ids, type=pa.int64())),
+        ("run_id", pa.array([run_mount.run_id] * accepted_rows, type=pa.string())),
+        ("file_id", pa.array([file_id] * accepted_rows, type=pa.string())),
+        ("file_row_id", pa.array(accepted_row_ids, type=pa.int64())),
         ("domain_id", pa.array(timeline.domain_ids, type=pa.string())),
         ("radio_slot", pa.array(timeline.radio_slots, type=pa.int64())),
         ("cell_key", pa.array(cell_keys, type=pa.string())),
         ("segment_id", pa.array(segment_ids, type=pa.string())),
         ("slot_in_frame", pa.array(timeline.slot_in_frames, type=pa.int32())),
         ("slot_in_cycle", pa.array(timeline.slot_in_cycles, type=pa.int32())),
+        ("csv_structure_status", pa.array(struct_statuses, type=pa.string())),
+        ("flow_status", pa.array(flow_statuses, type=pa.string())),
         ("is_flow_ctrl_dropped", pa.array(flow_dropped_mask.tolist(), type=pa.bool_())),
         ("is_valid_ue_layer", pa.array(is_valid_ue_layer.tolist(), type=pa.bool_())),
         ("has_sentinel_value", pa.array(has_sentinel.tolist(), type=pa.bool_())),
@@ -745,6 +910,7 @@ def ingest_srs_csv(
     main_pq_path = run_pq_dir / f"{file_id}_l1_srs_main.parquet"
     cov_pq_path = run_pq_dir / f"{file_id}_coverage_windows.parquet"
     arr_pq_path: Path | None = None
+    rej_pq_path: Path | None = None
 
     pq.write_table(
         sorted_main,
@@ -755,19 +921,36 @@ def ingest_srs_csv(
     )
     pq.write_table(coverage_table, cov_pq_path, compression="zstd")
 
-    # 按需生成长数组附表 l1_srs_arrays.parquet（折叠为原生 LIST<FLOAT>）
+    if rejected_items:
+        rej_tbl = pa.Table.from_pylist(
+            [
+                {
+                    "run_id": run_mount.run_id,
+                    "file_id": file_id,
+                    "file_row_id": int(rj.file_row_id),
+                    "csv_structure_status": "UNPARSEABLE_REJECTED",
+                    "error_type": rj.error_type,
+                    "error_message": rj.error_message,
+                    "raw_line_preview": rj.raw_preview,
+                }
+                for rj in rejected_items
+            ]
+        )
+        rej_pq_path = run_pq_dir / f"{file_id}_l1_srs_rejects.parquet"
+        pq.write_table(rej_tbl, rej_pq_path, compression="zstd")
+
     if active_array_families:
         arr_fields: list[tuple[str, pa.Array]] = [
             ("record_id", pa.array(record_ids, type=pa.int64())),
-            ("run_id", pa.array([run_mount.run_id] * total_rows, type=pa.string())),
-            ("file_id", pa.array([file_id] * total_rows, type=pa.string())),
+            ("run_id", pa.array([run_mount.run_id] * accepted_rows, type=pa.string())),
+            ("file_id", pa.array([file_id] * accepted_rows, type=pa.string())),
             ("radio_slot", pa.array(timeline.radio_slots, type=pa.int64())),
         ]
         for fam_name in active_array_families:
             fam_plan = plan.array_families[fam_name]
             member_lists: list[list[float | None]] = []
             for m_col in fam_plan.normalized_names:
-                raw_m = raw_pass2_table.column(m_col).to_pylist()
+                raw_m = extracted_buffers[m_col]
                 m_floats: list[float | None] = []
                 for s in raw_m:
                     if s is None or not s.strip():
@@ -776,7 +959,9 @@ def ingest_srs_csv(
                         try:
                             fv = float(s.strip())
                             m_floats.append(
-                                fv if (math.isfinite(fv) and fv not in (-32768.0, 65535.0)) else None
+                                fv
+                                if (math.isfinite(fv) and fv not in (-32768.0, 65535.0))
+                                else None
                             )
                         except ValueError:
                             m_floats.append(None)
@@ -784,7 +969,7 @@ def ingest_srs_csv(
 
             row_lists: list[list[float | None] | None] = []
             k_len = len(member_lists)
-            for r in range(total_rows):
+            for r in range(accepted_rows):
                 vec = [member_lists[j][r] for j in range(k_len)]
                 if all(v is None for v in vec):
                     row_lists.append(None)
@@ -810,17 +995,26 @@ def ingest_srs_csv(
     valid_cnt = int(
         sum(
             1
-            for i in range(total_rows)
+            for i in range(accepted_rows)
             if (not flow_dropped_mask[i])
             and is_valid_ue_layer[i]
             and (timeline.radio_slots[i] is not None)
         )
     )
-    overall_cov = "partial" if flow_dropped_cnt > 0 else ("complete" if valid_cnt > 0 else "unknown")
+    overall_cov = (
+        "partial"
+        if (flow_dropped_cnt > 0 or rejected_row_cnt > 0)
+        else ("complete" if valid_cnt > 0 else "unknown")
+    )
 
     profile_doc = {
         "encoding": enc,
         "total_columns": n_cols,
+        "total_physical_rows": total_physical_rows,
+        "accepted_rows": accepted_rows,
+        "short_row_cnt": short_row_cnt,
+        "extra_col_row_cnt": extra_col_row_cnt,
+        "rejected_row_cnt": rejected_row_cnt,
         "kept_main_columns": len(keep_main_cols),
         "dropped_null_columns": dropped_null_count,
         "kept_array_families": active_array_families,
@@ -848,14 +1042,19 @@ def ingest_srs_csv(
         original_name=path.name,
         sha256=sha256,
         byte_size=path.stat().st_size,
-        total_rows=total_rows,
+        total_rows=total_physical_rows,
         valid_rows=valid_cnt,
         flow_dropped_rows=flow_dropped_cnt,
+        short_row_cnt=short_row_cnt,
+        extra_col_row_cnt=extra_col_row_cnt,
+        rejected_row_cnt=rejected_row_cnt,
         align_status=align_status,  # type: ignore[arg-type]
-        column_profile_json=json.dumps(profile_doc, ensure_ascii=False),
+        column_profile_json=safe_json_dumps(profile_doc),
         main_parquet_path=str(main_pq_path),
         arrays_parquet_path=str(arr_pq_path) if arr_pq_path else None,
         coverage_parquet_path=str(cov_pq_path),
+        rejects_parquet_path=str(rej_pq_path) if rej_pq_path else None,
+        source_aliases_json=safe_json_dumps(aliases),
         created_at=utc_now_iso(),
     )
     workspace.register_source_file(rec)
@@ -864,9 +1063,12 @@ def ingest_srs_csv(
         file_id=file_id,
         run_id=run_mount.run_id,
         deduplicated=False,
-        total_rows=total_rows,
+        total_rows=total_physical_rows,
         valid_rows=valid_cnt,
         flow_dropped_rows=flow_dropped_cnt,
+        short_row_cnt=short_row_cnt,
+        extra_col_row_cnt=extra_col_row_cnt,
+        rejected_row_cnt=rejected_row_cnt,
         kept_main_columns=len(keep_main_cols),
         dropped_null_columns=dropped_null_count,
         kept_array_families=active_array_families,
@@ -874,4 +1076,62 @@ def ingest_srs_csv(
         coverage_status=overall_cov,
         main_parquet_path=str(main_pq_path),
         arrays_parquet_path=str(arr_pq_path) if arr_pq_path else None,
+        rejects_parquet_path=str(rej_pq_path) if rej_pq_path else None,
     )
+
+
+def ingest_srs_inputs(
+    input_paths: Sequence[str | Path],
+    run_mount: RunMount,
+    workspace: Workspace,
+    recursive: bool = True,
+    glob_pattern: str | None = None,
+    explicit_encoding: str | None = None,
+    catalog: FieldCatalog | None = None,
+) -> BatchIngestResult:
+    """混合接收单/多文件路径与文件夹路径执行批量容错入库：
+    - 自动展开文件夹并跳过临时/非目标文件；
+    - 跨路径按文件内容 SHA-256 幂等去重；
+    - 单文件独立事务，损坏文件登记失败原因并置轮次状态为 PARTIAL_READY，不拖垮其余健康文件。
+    """
+    raw_strs = [str(p) for p in input_paths]
+    mount_updated = run_mount.model_copy(update={"input_paths": raw_strs})
+    workspace.ensure_run(mount_updated)
+
+    res_report = resolve_input_paths(
+        input_paths=input_paths,
+        source_type="l1_srs",
+        recursive=recursive,
+        glob_pattern=glob_pattern,
+    )
+
+    batch_out = BatchIngestResult(
+        run_id=run_mount.run_id,
+        run_status="READY",
+        deduplicated_paths=list(res_report.deduplicated_paths),
+        ignored_dir_files=list(res_report.ignored_dir_files),
+    )
+
+    for bad_in in res_report.failed_inputs:
+        workspace.record_failed_file(run_mount.run_id, bad_in.input_path, bad_in.reason)
+        batch_out.failed_files.append({"path": bad_in.input_path, "reason": bad_in.reason})
+
+    for item in res_report.resolved_files:
+        try:
+            summary = ingest_srs_csv(
+                csv_path=item.canonical_path,
+                run_mount=mount_updated,
+                workspace=workspace,
+                explicit_encoding=explicit_encoding,
+                catalog=catalog,
+                source_aliases=item.source_aliases,
+            )
+            batch_out.ingested_files.append(summary)
+        except Exception as exc:  # noqa: BLE001 — 单文件故障隔离边界，严禁单个脏文件拖垮整批次
+            err_msg = f"{type(exc).__name__}: {exc}"
+            workspace.record_failed_file(run_mount.run_id, str(item.canonical_path), err_msg)
+            batch_out.failed_files.append({"path": str(item.canonical_path), "reason": err_msg})
+
+    final_status = workspace.refresh_run_status(run_mount.run_id)
+    batch_out.run_status = final_status
+    return batch_out

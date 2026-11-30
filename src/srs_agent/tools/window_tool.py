@@ -50,7 +50,7 @@ def query_windows(
                 radio_slot,
                 is_flow_ctrl_dropped,
                 is_valid_ue_layer,
-                "{target_col}" AS val
+                TRY_CAST("{target_col}" AS DOUBLE) AS val
             FROM v_audit_rows
             {where_sql}
             ORDER BY domain_id, radio_slot

@@ -1,12 +1,13 @@
-# 5G NR SRS 基带智能诊断 Agent 系统（v4.5）
+# 5G NR SRS 基带智能诊断 Agent 系统（v4.7）
 
-面向无线基带研发与测试工程师的本地智能诊断系统，聚焦 `NR_SRS.*.csv`（4,186 列 TLV 宽表）高性能流式处理、全量离线 WebGL 溯源图表、LangGraph 确定性闭环诊断、混合检索经验飞轮与三层自动化评测，并原生具备多源（L2 537 调度跟踪）零重构扩展位与 Code Agent 双态协同接口。
+面向无线基带研发与测试工程师的本地智能诊断系统，聚焦 `NR_SRS.*.csv`（4,186 列 TLV 宽表）高容错流式处理、全量离线 WebGL 溯源图表、三道防线 JSON 类型安全架构、LangGraph 确定性闭环诊断、混合检索经验飞轮与三层自动化评测，并原生具备多源（L2 537 调度跟踪）零重构扩展位与 Code Agent 双态协同接口。
 
 ## 必读文档与待确认决策清单
 
-- **待确认决策与外部依赖交接总表（请优先查阅）**：[docs/DECISIONS_AND_USER_DEPENDENCIES.md](docs/DECISIONS_AND_USER_DEPENDENCIES.md)
+- **详细设计说明书（v4.7 实战数据流加固版）**：[5g_srs_agent_v4_design_spec_v47.md](5g_srs_agent_v4_design_spec_v47.md)
+- **历史设计说明书（v4.5 基线归档）**：[5g_srs_agent_v4_design_spec1.md](5g_srs_agent_v4_design_spec1.md)
+- **待确认决策与外部依赖交接总表**：[docs/DECISIONS_AND_USER_DEPENDENCIES.md](docs/DECISIONS_AND_USER_DEPENDENCIES.md)
 - **24 条黄金评测集量化基线报告**：[docs/eval_baseline_report.md](docs/eval_baseline_report.md)
-- **详细设计说明书（v4.5 最终开发归档版）**：[5g_srs_agent_v4_design_spec1.md](5g_srs_agent_v4_design_spec1.md)
 - **L1 SRS 权威字段字典（4,186 列实测契约）**：[knowledge_assets/field_catalog/l1_srs/v1.yaml](knowledge_assets/field_catalog/l1_srs/v1.yaml)
 
 ## 快速开始（Windows PowerShell）
@@ -14,7 +15,7 @@
 ```powershell
 cd D:\Project\TryTry\srs-agent
 
-# 1. 流式导入实测样例并查看 Schema 与覆盖窗口画像
+# 1. 混合容错流式导入（支持单文件、多文件、外场文件夹混合传入；自动去重、短行补空、坏行隔离与 PARTIAL_READY 故障隔离）
 .\.venv\Scripts\srs-agent.exe ingest .\NR_SRS_05-26_17-22-05.csv --experiment demo --run sample_01
 .\.venv\Scripts\srs-agent.exe inspect --run sample_01
 
@@ -24,8 +25,9 @@ cd D:\Project\TryTry\srs-agent
 # 3. 按 data_level 分线扫描突变并导出独立离线 WebGL (Scattergl) 全量折线图
 .\.venv\Scripts\srs-agent.exe changepoints --run sample_01 --metric taValue
 
-# 4. 毫秒级单点回查 (<100ms) 或框选区间回查
+# 4. 毫秒级单点回查 (<100ms) 或框选区间一键深挖
 .\.venv\Scripts\srs-agent.exe explain --record-id 1000000001
+.\.venv\Scripts\srs-agent.exe deep-dive --run sample_01 --slot-range 987500:988000 --metric taValue
 
 # 5. 分源强过滤混合知识检索、经验固化审核与 Code Agent 交接包导出
 .\.venv\Scripts\srs-agent.exe search-kb "最大时延扩展 DS" --source-type l1_srs
@@ -44,7 +46,7 @@ cd D:\Project\TryTry\srs-agent
 # 静态检查
 .\.venv\Scripts\ruff.exe check --no-cache src evals tests
 
-# 全量功能与端到端回归单测（Phases 1~5）
+# 全量功能、v4.7 实战容错与 JSON 类型安全回归单测
 .\.venv\Scripts\pytest.exe -m "not benchmark" -p no:cacheprovider
 
 # >200MB 宽表导入 + 10万点 WebGL 图表 + <100ms 单点回查压测

@@ -16,7 +16,7 @@ import yaml
 
 from srs_agent.data.workspace import Workspace
 from srs_agent.knowledge.catalog import load_field_catalog
-from srs_agent.schemas import utc_now_iso
+from srs_agent.schemas import safe_json_dumps, utc_now_iso
 from srs_agent.tools.registry import ArtifactStore
 
 CODE_REF_RE = re.compile(r"^[A-Za-z0-9_./-]+\.(?:c|cc|cpp|cxx|h|hpp):\d+$")
@@ -200,17 +200,18 @@ def build_online_code_handoff_bundle(
     handoff_dir = workspace.artifacts_dir / "handoffs"
     handoff_dir.mkdir(parents=True, exist_ok=True)
     json_out = handoff_dir / f"{analysis_id}_code_handoff.json"
-    json_out.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
+    manifest_json = safe_json_dumps(manifest, indent=2)
+    json_out.write_text(manifest_json, encoding="utf-8")
 
     zip_out = output_zip_path or (handoff_dir / f"{analysis_id}_code_handoff.zip")
     zip_out.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(zip_out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("handoff_manifest.json", json.dumps(manifest, indent=2, ensure_ascii=False))
+        zf.writestr("handoff_manifest.json", manifest_json)
         for va in verified_artifacts:
             aid = va["artifact_id"]
             zf.writestr(
                 f"evidence/{aid}.json",
-                json.dumps(va["summary_dict"], indent=2, ensure_ascii=False),
+                safe_json_dumps(va["summary_dict"], indent=2),
             )
 
     return {

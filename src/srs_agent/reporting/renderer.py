@@ -26,8 +26,14 @@ def build_deterministic_claims_from_artifacts(
             files = l1.get("files", [])
             active_cnt = l1.get("active_main_columns_count", 0)
             drop_cnt = l1.get("dropped_all_null_count", 0)
+            audit_tot = l1.get("structure_audit_totals", {})
+            short_cnt = int(audit_tot.get("short_row_cnt", 0))
+            rej_cnt = int(audit_tot.get("rejected_row_cnt", 0))
+            extra_note = ""
+            if short_cnt > 0 or rej_cnt > 0:
+                extra_note = f"（短行补空 {short_cnt} 行，损坏拒收 {rej_cnt} 行）"
             stmt = (
-                f"已挂载 {len(files)} 份 L1_SRS 数据文件（共 {art.row_count} 行），"
+                f"已挂载 {len(files)} 份 L1_SRS 数据文件（共 {art.row_count} 行）{extra_note}，"
                 f"保留非空主表字段 {active_cnt} 列，裁剪全空列 {drop_cnt} 列，覆盖状态为 {art.coverage_status}。"
             )
             claims.append(
@@ -36,7 +42,13 @@ def build_deterministic_claims_from_artifacts(
                     evidence_kind="fact",
                     artifact_ids=[aid],
                     statement=stmt,
-                    metrics={"row_count": art.row_count, "active_cols": active_cnt, "dropped_cols": drop_cnt},
+                    metrics={
+                        "row_count": art.row_count,
+                        "active_cols": active_cnt,
+                        "dropped_cols": drop_cnt,
+                        "short_row_cnt": short_cnt,
+                        "rejected_row_cnt": rej_cnt,
+                    },
                 )
             )
             seq += 1
@@ -204,11 +216,18 @@ def render_final_report(
     # FACT_ONLY 模式下强制关闭直接归因回答
     effective_direct = None if output_mode != "CONCLUSIVE" else direct_answer
 
-    run_desc = ", ".join(f"{r.run_id}({r.arm})" for r in context.runs) or "none"
+    run_desc = (
+        ", ".join(
+            f"{r.run_id}({r.arm}{',' + r.status if r.status != 'READY' else ''})"
+            for r in context.runs
+        )
+        or "none"
+    )
     chart_paths = [a.chart_html_path for a in artifacts if a.chart_html_path]
 
     cov_set = {a.coverage_status for a in artifacts}
-    if "partial" in cov_set:
+    has_partial_run = any(r.status != "READY" for r in context.runs)
+    if "partial" in cov_set or has_partial_run:
         overall_cov = "partial"
     elif "unknown" in cov_set and "complete" not in cov_set:
         overall_cov = "unknown"
@@ -243,6 +262,11 @@ def render_final_report(
         )
 
     gaps = list(boundary_and_gaps or [])
+    for r in context.runs:
+        if r.status == "PARTIAL_READY":
+            p_msg = f"轮次 `{r.run_id}` 处于 `PARTIAL_READY` 状态（部分输入文件解析失败已隔离），当前结论仅覆盖健康落盘文件。"
+            if p_msg not in gaps:
+                gaps.append(p_msg)
     for a in artifacts:
         for lim in a.limitations:
             if lim not in gaps:

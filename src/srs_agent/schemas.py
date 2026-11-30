@@ -1,13 +1,36 @@
-"""四套核心数据契约定义（Pydantic v2）：AnalysisContext / ToolArtifact / AgentState / FinalReport。"""
+"""四套核心数据契约与全链路 JSON 边界类型安全清洗契约（v4.7）。
+
+防线覆盖：
+1. sanitize_json_value(): 递归将 Decimal / NumPy 标量与数组 / NaN / Inf / datetime / Path / UUID / pd.NA
+   收敛为严格 JSON 兼容的 Python 原生类型；
+2. safe_json_dumps(): 全局强制 allow_nan=False，杜绝输出非标准 JSON 字面量 NaN/Infinity 导致内网网关 400 或 SqliteSaver 崩溃；
+3. ToolArtifact / VerifiedClaim / FinalReport 入口挂载 Pydantic @field_validator(mode="before") 自动净化。
+"""
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import decimal
+import json
+import math
+import uuid
+from collections.abc import Mapping
+from datetime import UTC, date, datetime
+from datetime import time as dt_time
+from pathlib import Path
 from typing import Any, Literal, TypedDict
 
-from pydantic import BaseModel, ConfigDict, Field
+import numpy as np
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 ArmType = Literal["A", "B", "SINGLE", "BATCH"]
+RunStatus = Literal["READY", "PARTIAL_READY", "FAILED"]
+CsvStructureStatus = Literal[
+    "COMPLETE",
+    "SHORT_ROW_PADDED",
+    "EXTRA_COLS_TRUNCATED",
+    "UNPARSEABLE_REJECTED",
+]
+FlowStatus = Literal["VALID", "INVALID_FLOW_CTRL"]
 GrainType = Literal[
     "record",
     "resource",
@@ -29,8 +52,82 @@ def utc_now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def sanitize_json_value(val: Any) -> Any:
+    """递归将任意 Python / DuckDB / NumPy / Pandas 值清洗为严格符合 RFC 8259 的原生 JSON 安全类型。"""
+    if val is None or isinstance(val, bool | str):
+        return val
+
+    # 注意 bool 是 int 子类，已在上方优先分支返回
+    if isinstance(val, int) and not isinstance(val, np.integer):
+        return val
+
+    if isinstance(val, float) and not isinstance(val, np.floating):
+        return val if math.isfinite(val) else None
+
+    if isinstance(val, decimal.Decimal):
+        if not val.is_finite():
+            return None
+        fv = float(val)
+        return fv if math.isfinite(fv) else None
+
+    if isinstance(val, np.bool_):
+        return bool(val)
+
+    if isinstance(val, np.integer):
+        return int(val)
+
+    if isinstance(val, np.floating):
+        fv = float(val)
+        return fv if math.isfinite(fv) else None
+
+    if isinstance(val, np.ndarray):
+        return [sanitize_json_value(item) for item in val.tolist()]
+
+    # 处理 pandas NA / NaT（不强行导入 pandas，通过类名与属性零开销识别）
+    tname = type(val).__name__
+    if tname in ("NAType", "NaTType"):
+        return None
+
+    if isinstance(val, datetime | date | dt_time):
+        return val.isoformat()
+
+    if isinstance(val, Path | uuid.UUID):
+        return str(val)
+
+    if isinstance(val, bytes | bytearray | memoryview):
+        return bytes(val).decode("utf-8", errors="replace")
+
+    if isinstance(val, BaseModel):
+        return sanitize_json_value(val.model_dump())
+
+    if isinstance(val, Mapping):
+        return {str(k): sanitize_json_value(v) for k, v in val.items()}
+
+    if isinstance(val, list | tuple | set | frozenset):
+        return [sanitize_json_value(item) for item in val]
+
+    return str(val)
+
+
+def safe_json_dumps(
+    obj: Any,
+    *,
+    indent: int | None = None,
+    sort_keys: bool = False,
+) -> str:
+    """全项目统一安全 JSON 序列化出口：先递归清洗类型，再以 allow_nan=False 严格编码。"""
+    cleaned = sanitize_json_value(obj)
+    return json.dumps(
+        cleaned,
+        ensure_ascii=False,
+        allow_nan=False,
+        indent=indent,
+        sort_keys=sort_keys,
+    )
+
+
 class RunMount(BaseModel):
-    """实验轮次挂载契约。"""
+    """实验轮次挂载契约（支持单/多文件与文件夹混合路径输入及部分成功状态）。"""
 
     model_config = ConfigDict(frozen=True)
 
@@ -40,6 +137,8 @@ class RunMount(BaseModel):
     arm: ArmType = "SINGLE"
     repetition: int = Field(default=1, ge=1)
     scenario: str = ""
+    input_paths: list[str] = Field(default_factory=list)
+    status: RunStatus = "READY"
     source_types: list[str] = Field(default_factory=lambda: ["L1_SRS"])
 
 
@@ -145,7 +244,7 @@ class WaveformFeatures(BaseModel):
 
 
 class ToolArtifact(BaseModel):
-    """2. 不可变工具产物（折线/大表“一拆为三”绑定同一 artifact_id）。"""
+    """2. 不可变工具产物（折线/大表“一拆为三”绑定同一 artifact_id，入口强制类型安全清洗）。"""
 
     model_config = ConfigDict(frozen=True)
 
@@ -164,6 +263,22 @@ class ToolArtifact(BaseModel):
     units: dict[str, str] = Field(default_factory=dict)
     limitations: list[str] = Field(default_factory=list)
     created_at: str = Field(default_factory=utc_now_iso)
+
+    @field_validator("summary_dict", mode="before")
+    @classmethod
+    def _clean_summary_dict(cls, v: Any) -> dict[str, Any]:
+        cleaned = sanitize_json_value(v)
+        return cleaned if isinstance(cleaned, dict) else {"value": cleaned}
+
+    @field_validator("sample_rows", mode="before")
+    @classmethod
+    def _clean_sample_rows(cls, v: Any) -> list[dict[str, Any]]:
+        if v is None:
+            return []
+        cleaned = sanitize_json_value(v)
+        if not isinstance(cleaned, list):
+            return []
+        return [item for item in cleaned if isinstance(item, dict)]
 
 
 class GoalItem(BaseModel):
@@ -189,6 +304,12 @@ class VerifiedClaim(BaseModel):
     metrics: dict[str, float | int | str | None] = Field(default_factory=dict)
     units: dict[str, str] = Field(default_factory=dict)
 
+    @field_validator("metrics", mode="before")
+    @classmethod
+    def _clean_metrics(cls, v: Any) -> dict[str, float | int | str | None]:
+        cleaned = sanitize_json_value(v)
+        return cleaned if isinstance(cleaned, dict) else {}
+
 
 class FinalReport(BaseModel):
     """4. 结构化最终输出（程序核验 + Jinja2 渲染）。"""
@@ -204,6 +325,14 @@ class FinalReport(BaseModel):
     code_handoff_payload: dict[str, Any] | None = None
     suggested_expert_actions: list[str] = Field(default_factory=list)
     rendered_markdown: str = ""
+
+    @field_validator("code_handoff_payload", mode="before")
+    @classmethod
+    def _clean_handoff(cls, v: Any) -> dict[str, Any] | None:
+        if v is None:
+            return None
+        cleaned = sanitize_json_value(v)
+        return cleaned if isinstance(cleaned, dict) else {"payload": cleaned}
 
 
 class AgentState(TypedDict):

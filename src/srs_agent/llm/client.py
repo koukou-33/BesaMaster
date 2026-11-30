@@ -1,4 +1,8 @@
-"""内部 OpenAI 兼容模型 API 客户端：支持原生 tool_calls 与 JSON-mode 自动双路径降级、超时重试、调用预算护栏与密钥脱敏。"""
+"""内部 OpenAI 兼容模型 API 客户端（v4.7 加固版）：
+1. 支持原生 tool_calls（含单轮多并行 tool_calls 及空参数容错）与 JSON-mode 自动双路径降级；
+2. 统一通过 safe_json_dumps(allow_nan=False) 编码请求载荷，杜绝 NaN/Decimal 引发内网网关 HTTP 400；
+3. 超时重试、调用预算护栏与密钥脱敏。
+"""
 
 from __future__ import annotations
 
@@ -11,24 +15,25 @@ from typing import Any, Protocol
 import httpx
 
 from srs_agent.config import Settings, get_settings
+from srs_agent.schemas import safe_json_dumps
 
 CODE_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
 THINK_TAG_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 
+LiteralActionType = str  # "call_tool" | "ask_human" | "finish_analysis"
+
 
 @dataclass(frozen=True)
 class ModelAction:
-    """分析循环单步决策结果（统一屏蔽原生 tool_calls 与 JSON-mode 协议差异）。"""
+    """分析循环单步决策结果（支持模型在单轮响应内同时返回多个并行工具调用）。"""
 
     action_type: LiteralActionType
     tool_name: str | None = None
     arguments: dict[str, Any] = field(default_factory=dict)
+    extra_tool_calls: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     clarification_question: str | None = None
     clarification_options: list[str] = field(default_factory=list)
     raw_text: str = ""
-
-
-LiteralActionType = str  # "call_tool" | "ask_human" | "finish_analysis"
 
 
 class DiagnosticModelProtocol(Protocol):
@@ -54,6 +59,8 @@ class DiagnosticModelProtocol(Protocol):
 def extract_json_object(raw_text: str) -> dict[str, Any]:
     """从包含 <think> 标签或 Markdown 代码块的模型输出中稳健提取首个合法 JSON 对象。"""
     cleaned = THINK_TAG_RE.sub("", raw_text or "").strip()
+    if not cleaned:
+        return {}
     m = CODE_FENCE_RE.search(cleaned)
     if m:
         cleaned = m.group(1).strip()
@@ -75,6 +82,19 @@ def extract_json_object(raw_text: str) -> dict[str, Any]:
     raise ValueError("Model output did not contain a valid JSON object.")
 
 
+def _parse_tool_arguments(raw_args: Any) -> dict[str, Any]:
+    if raw_args is None:
+        return {}
+    if isinstance(raw_args, dict):
+        return raw_args
+    if isinstance(raw_args, str):
+        s = raw_args.strip()
+        if not s:
+            return {}
+        return extract_json_object(s)
+    return {}
+
+
 def _sanitize_error(err: Exception, api_key: str) -> str:
     msg = str(err)
     if api_key and len(api_key) >= 4:
@@ -83,7 +103,7 @@ def _sanitize_error(err: Exception, api_key: str) -> str:
 
 
 class OpenAICompatibleClient:
-    """面向公司内网 OpenAI 兼容接口 (/chat/completions) 的同步 HTTP 客户端（避免 Windows 沙箱 asyncio 套接字阻塞）。"""
+    """面向公司内网 OpenAI 兼容接口 (/chat/completions) 的同步 HTTP 客户端。"""
 
     def __init__(
         self,
@@ -129,12 +149,14 @@ class OpenAICompatibleClient:
 
     def _post_chat(self, payload: dict[str, Any]) -> dict[str, Any]:
         url = self._endpoint_url()
-        headers = {"Content-Type": "application/json"}
+        headers = {"Content-Type": "application/json; charset=utf-8"}
         if self.settings.llm_api_key:
             headers["Authorization"] = f"Bearer {self.settings.llm_api_key}"
         if self.settings.llm_reasoning_effort:
             payload.setdefault("reasoning_effort", self.settings.llm_reasoning_effort)
 
+        # 防线 3：发往内网网关的请求载荷一律经 safe_json_dumps(allow_nan=False) 严格清洗编码
+        encoded_body = safe_json_dumps(payload).encode("utf-8")
         retries = max(0, int(self.settings.llm_max_retries))
         last_exc: Exception | None = None
 
@@ -143,7 +165,7 @@ class OpenAICompatibleClient:
             self._calls_used += 1
             try:
                 with httpx.Client(timeout=timeout_s, transport=self._transport) as client:
-                    resp = client.post(url, headers=headers, json=payload)
+                    resp = client.post(url, headers=headers, content=encoded_body)
                 if resp.status_code in (429, 500, 502, 503, 504) and attempt < retries:
                     time.sleep(min(1.5 * (attempt + 1), 4.0))
                     continue
@@ -154,7 +176,6 @@ class OpenAICompatibleClient:
                 return data
             except httpx.HTTPStatusError as exc:
                 last_exc = exc
-                # 400/422/501 直接上抛以便外层切换 JSON-mode 降级
                 raise RuntimeError(
                     f"HTTP {exc.response.status_code} from LLM endpoint: "
                     f"{_sanitize_error(exc, self.settings.llm_api_key)}"
@@ -208,7 +229,6 @@ class OpenAICompatibleClient:
         if not model_name:
             raise RuntimeError("No analyzer LLM_MODEL configured.")
 
-        # 路径 A：优先尝试原生 OpenAI tool_calls
         if self._native_tools_supported and tool_schemas:
             try:
                 resp = self._post_chat(
@@ -228,37 +248,55 @@ class OpenAICompatibleClient:
                 msg = resp.get("choices", [{}])[0].get("message", {})
                 tcalls = msg.get("tool_calls") or []
                 if tcalls:
-                    fn = tcalls[0].get("function", {})
-                    tname = str(fn.get("name", ""))
-                    raw_args = fn.get("arguments", "{}")
-                    args = (
-                        json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args or {})
-                    )
-                    if tname == "finish_analysis":
+                    parsed_calls: list[tuple[str, dict[str, Any]]] = []
+                    for tc in tcalls:
+                        fn = tc.get("function", {})
+                        tname = str(fn.get("name", "")).strip()
+                        if tname:
+                            parsed_calls.append(
+                                (tname, _parse_tool_arguments(fn.get("arguments")))
+                            )
+                    if parsed_calls:
+                        first_name, first_args = parsed_calls[0]
+                        if first_name == "finish_analysis":
+                            return ModelAction(
+                                action_type="finish_analysis",
+                                tool_name="finish_analysis",
+                                arguments=first_args,
+                            )
+                        if first_name == "ask_human_clarification":
+                            return ModelAction(
+                                action_type="ask_human",
+                                clarification_question=str(first_args.get("question", "")),
+                                clarification_options=list(first_args.get("options", [])),
+                            )
+                        extras = [
+                            c
+                            for c in parsed_calls[1:]
+                            if c[0] not in ("finish_analysis", "ask_human_clarification")
+                        ]
                         return ModelAction(
-                            action_type="finish_analysis",
-                            tool_name="finish_analysis",
-                            arguments=args,
+                            action_type="call_tool",
+                            tool_name=first_name,
+                            arguments=first_args,
+                            extra_tool_calls=extras,
                         )
-                    if tname == "ask_human_clarification":
-                        return ModelAction(
-                            action_type="ask_human",
-                            clarification_question=str(args.get("question", "")),
-                            clarification_options=list(args.get("options", [])),
-                        )
-                    return ModelAction(action_type="call_tool", tool_name=tname, arguments=args)
 
                 content = str(msg.get("content") or "")
                 if content.strip():
                     return self._parse_json_action(content)
             except (RuntimeError, ValueError, TypeError, KeyError):
-                # 内网模型不支持 native tools 时自动记忆降级至 JSON-mode
                 self._native_tools_supported = False
 
-        # 路径 B：JSON-mode 结构化动作输出降级
-        tool_names_desc = json.dumps(
-            [{"name": s["name"], "description": s.get("description", ""), "parameters": s.get("parameters", {})} for s in tool_schemas],
-            ensure_ascii=False,
+        tool_names_desc = safe_json_dumps(
+            [
+                {
+                    "name": s["name"],
+                    "description": s.get("description", ""),
+                    "parameters": s.get("parameters", {}),
+                }
+                for s in tool_schemas
+            ]
         )
         json_prompt = (
             f"{system_prompt}\n\n"

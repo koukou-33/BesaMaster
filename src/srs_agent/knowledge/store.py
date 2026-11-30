@@ -17,7 +17,7 @@ from srs_agent.knowledge.catalog import (
     load_field_catalog,
 )
 from srs_agent.knowledge.playbook import load_all_playbooks
-from srs_agent.schemas import ToolArtifact, utc_now_iso
+from srs_agent.schemas import ToolArtifact, safe_json_dumps, utc_now_iso
 from srs_agent.tools.registry import ArtifactStore
 
 EMBED_DIM = 256
@@ -108,7 +108,7 @@ class KnowledgeStore:
         full_text = f"{title}\n{content}"
         fts_toks = _tokenize_for_fts(full_text)
         emb = compute_local_embedding(full_text).tobytes()
-        meta_str = json.dumps(metadata or {}, ensure_ascii=False)
+        meta_str = safe_json_dumps(metadata or {})
         now = utc_now_iso()
 
         with self.workspace._sqlite_conn() as conn:

@@ -4,12 +4,12 @@
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from typing import Any
 
 from srs_agent.config import Settings
 from srs_agent.llm.client import OpenAICompatibleClient
+from srs_agent.schemas import safe_json_dumps
 
 
 @dataclass(frozen=True)
@@ -54,13 +54,12 @@ def score_trajectory_and_judge(
             "你是无线基带诊断评测裁判。请根据证据摘要与输出报告，对以下三项在 [0.0, 1.0] 打分并只返回 JSON：\n"
             '{"confounder_awareness": 1.0, "coupling_soundness": 1.0, "honest_boundary_abstention": 1.0}'
         )
-        payload = json.dumps(
+        payload = safe_json_dumps(
             {
                 "question": case_spec["question"],
                 "output_mode": report.get("output_mode"),
                 "rendered_markdown": report.get("rendered_markdown", "")[:3000],
-            },
-            ensure_ascii=False,
+            }
         )
         res = client.draft_synthesis(rubric_prompt, payload)
         c_sc = float(res.get("confounder_awareness", 1.0))

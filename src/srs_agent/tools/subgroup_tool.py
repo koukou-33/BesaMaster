@@ -75,7 +75,7 @@ def scan_subgroup_divergence(
             "cell_key",
             "crnti",
             "segment_id",
-            f'"{target_col}" AS metric_val',
+            f'TRY_CAST("{target_col}" AS DOUBLE) AS metric_val',
         ] + [f'"{c}"' for c in dim_cols]
 
         q = f"""

@@ -82,9 +82,9 @@ def analyze_metric_coupling(
             "crnti",
             "segment_id",
             "resourceId",
-            f'"{col_x}" AS x_val',
-            f'"{col_y}" AS y_val',
-        ] + [f'"{m}"' for m in active_thirds]
+            f'TRY_CAST("{col_x}" AS DOUBLE) AS x_val',
+            f'TRY_CAST("{col_y}" AS DOUBLE) AS y_val',
+        ] + [f'TRY_CAST("{m}" AS DOUBLE) AS "{m}"' for m in active_thirds]
 
         q = f"""
             SELECT {", ".join(dict.fromkeys(sel_cols))}

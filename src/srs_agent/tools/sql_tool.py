@@ -1,4 +1,4 @@
-"""run_safe_sql：经 sqlglot AST 严格只读校验与安全视图白名单约束的长尾探索查询工具。"""
+"""run_safe_sql：经 sqlglot AST 严格只读校验、安全视图白名单约束与 JSON/Decimal 边界清洗的长尾探索查询工具。"""
 
 from __future__ import annotations
 
@@ -8,8 +8,9 @@ import pyarrow as pa
 import sqlglot
 from sqlglot import exp
 
+from srs_agent.data.multisource import mount_multisource_views
 from srs_agent.data.workspace import Workspace
-from srs_agent.schemas import ToolArtifact
+from srs_agent.schemas import ToolArtifact, sanitize_json_value
 from srs_agent.tools.registry import ArtifactStore, evaluate_scope_coverage
 
 ALLOWED_VIEWS = {
@@ -17,6 +18,7 @@ ALLOWED_VIEWS = {
     "v_audit_rows",
     "v_coverage_windows",
     "v_l1_srs_arrays",
+    "v_rejected_rows",
     "v_l2_537_valid",
     "v_segment_window",
 }
@@ -48,7 +50,6 @@ def validate_readonly_sql(sql: str) -> str:
     if root.key not in ("select", "union"):
         raise ValueError(f"Disallowed SQL statement: {root.key}")
 
-    # 收集 CTE 临时表名，避免将合法 WITH 子句误判为外部表
     cte_names = {
         cte.alias_or_name.lower()
         for cte in root.find_all(exp.CTE)
@@ -78,17 +79,22 @@ def run_safe_sql(
     run_ids: list[str] | None = None,
     max_rows: int = 200,
 ) -> ToolArtifact:
-    """在只读安全视图上执行 AST 校验通过的探索 SQL 并落盘不可变证据。"""
+    """在只读安全视图上执行 AST 校验通过的探索 SQL，并将 DuckDB 返回的 Decimal/NaN 收敛为安全类型。"""
     checked_sql = validate_readonly_sql(sql)
     target_runs = run_ids or [r.run_id for r in workspace.list_runs()]
     cov_status, _, limitations = evaluate_scope_coverage(workspace, target_runs)
 
     capped_sql = f"SELECT * FROM ({checked_sql}) AS _safe_q LIMIT {int(max_rows)}"
     with workspace.connect_duckdb(run_ids=target_runs) as con:
+        mount_multisource_views(con, workspace, run_ids=target_runs)
         con.execute("SET memory_limit = '512MB';")
         cur = con.execute(capped_sql)
         col_names = [d[0] for d in cur.description]
-        rows = [dict(zip(col_names, r, strict=False)) for r in cur.fetchall()]
+        # 立即对 DuckDB 聚合可能产生的 Decimal / NaN / Timestamp 执行递归安全收敛
+        rows: list[dict[str, Any]] = [
+            sanitize_json_value(dict(zip(col_names, r, strict=False)))
+            for r in cur.fetchall()
+        ]
 
     detail_table = pa.Table.from_pylist(rows) if rows else None
     summary: dict[str, Any] = {

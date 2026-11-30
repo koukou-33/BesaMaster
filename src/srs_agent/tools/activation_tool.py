@@ -101,9 +101,9 @@ def analyze_nonzero_activation(
         ]
         sel_cols = [c for c in sel_cols if c in avail_cols]
         if not col_absent:
-            sel_cols.append(f'"{target_col}" AS target_val')
+            sel_cols.append(f'TRY_CAST("{target_col}" AS DOUBLE) AS target_val')
         for rc in present_rule_cols:
-            sel_cols.append(f'"{rc}"')
+            sel_cols.append(f'TRY_CAST("{rc}" AS DOUBLE) AS "{rc}"')
 
         q = f"""
             SELECT {", ".join(dict.fromkeys(sel_cols))}

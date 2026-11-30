@@ -1,7 +1,8 @@
-"""inspect_datasets_and_schema：按 source_type 分块返回挂载 runs、时钟对齐状态、覆盖窗与字段目录。"""
+"""inspect_datasets_and_schema：按 source_type 分块返回挂载 runs（含 PARTIAL_READY 状态）、异常短行/拒收审计、时钟对齐、覆盖窗与字段目录。"""
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from srs_agent.data.workspace import Workspace, parse_column_profile
@@ -16,11 +17,12 @@ def inspect_datasets_and_schema(
     include_dropped_columns: bool = False,
     include_array_families: bool = True,
 ) -> ToolArtifact:
-    """按 source_type 分块输出数据集元信息、覆盖状态与非空主表列目录（含 data_level 与物理单位）。"""
+    """按 source_type 分块输出数据集元信息、异常短行/坏行审计、覆盖状态与非空主表列目录。"""
     cat = load_field_catalog("l1_srs", "v1")
     runs = workspace.list_runs(run_ids=run_ids)
     target_run_ids = [r.run_id for r in runs]
     files = workspace.list_source_files(run_ids=target_run_ids or None, source_type="L1_SRS")
+    failed_files = workspace.list_failed_files(run_ids=target_run_ids or None)
 
     active_cols: dict[str, dict[str, Any]] = {}
     dropped_cols: set[str] = set()
@@ -29,10 +31,14 @@ def inspect_datasets_and_schema(
 
     total_rows_all = 0
     flow_dropped_all = 0
+    short_rows_all = 0
+    rejected_rows_all = 0
 
     for f in files:
         total_rows_all += f.total_rows
         flow_dropped_all += f.flow_dropped_rows
+        short_rows_all += f.short_row_cnt
+        rejected_rows_all += f.rejected_row_cnt
         prof = parse_column_profile(f)
         for af in prof.get("kept_array_families", []):
             array_families.add(str(af))
@@ -59,14 +65,19 @@ def inspect_datasets_and_schema(
                 else:
                     prev["non_null_rows"] += nn
 
+        aliases = json.loads(f.source_aliases_json or "[]")
         file_summaries.append(
             {
                 "file_id": f.file_id,
                 "run_id": f.run_id,
                 "original_name": f.original_name,
+                "source_aliases": aliases,
                 "total_rows": f.total_rows,
                 "valid_rows": f.valid_rows,
                 "flow_dropped_rows": f.flow_dropped_rows,
+                "short_row_cnt": f.short_row_cnt,
+                "extra_col_row_cnt": f.extra_col_row_cnt,
+                "rejected_row_cnt": f.rejected_row_cnt,
                 "align_status": f.align_status,
                 "kept_main_columns": prof.get("kept_main_columns", 0),
                 "dropped_null_columns": prof.get("dropped_null_columns", 0),
@@ -105,12 +116,26 @@ def inspect_datasets_and_schema(
     cov_status: CoverageStatus = (
         "unknown"
         if not files
-        else ("partial" if flow_dropped_all > 0 else "complete")
+        else (
+            "partial"
+            if (flow_dropped_all > 0 or rejected_rows_all > 0 or bool(failed_files))
+            else "complete"
+        )
     )
 
     l1_block: dict[str, Any] = {
         "source_type": "L1_SRS",
         "files": file_summaries,
+        "failed_files": [
+            {"run_id": bf.run_id, "input_path": bf.input_path, "error_reason": bf.error_reason}
+            for bf in failed_files
+        ],
+        "structure_audit_totals": {
+            "total_rows": total_rows_all,
+            "flow_dropped_rows": flow_dropped_all,
+            "short_row_cnt": short_rows_all,
+            "rejected_row_cnt": rejected_rows_all,
+        },
         "coverage_windows": cov_windows_summary,
         "active_main_columns_count": len(active_cols),
         "active_main_columns": list(active_cols.values()),
@@ -126,6 +151,16 @@ def inspect_datasets_and_schema(
         "sources": {"L1_SRS": l1_block},
     }
 
+    limitations: list[str] = []
+    if failed_files:
+        limitations.append(
+            f"{len(failed_files)} file(s) failed ingestion; affected run(s) marked PARTIAL_READY."
+        )
+    if rejected_rows_all > 0:
+        limitations.append(
+            f"{rejected_rows_all} corrupt CSV line(s) isolated in v_rejected_rows."
+        )
+
     store = ArtifactStore(workspace)
     return store.save_artifact(
         tool_name="inspect_datasets_and_schema",
@@ -137,8 +172,10 @@ def inspect_datasets_and_schema(
             "include_dropped_columns": include_dropped_columns,
             "include_array_families": include_array_families,
             "file_hashes": [f.sha256 for f in files],
+            "failed_count": len(failed_files),
         },
         summary_dict=summary,
         row_count=total_rows_all,
+        limitations=limitations,
         reuse_cached=False,
     )

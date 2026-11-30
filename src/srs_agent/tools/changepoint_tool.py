@@ -66,8 +66,8 @@ def detect_change_points(
             "crnti",
             "segment_id",
             "resourceId",
-            f'"{target_col}"',
-        ] + [f'"{c}"' for c in ctx_cols]
+            f'TRY_CAST("{target_col}" AS DOUBLE) AS "{target_col}"',
+        ] + [f'TRY_CAST("{c}" AS DOUBLE) AS "{c}"' for c in ctx_cols]
 
         q = f"""
             SELECT {", ".join(dict.fromkeys(sel_cols))}
