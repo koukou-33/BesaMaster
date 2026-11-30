@@ -10,6 +10,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 from srs_agent.agent.graph import DiagnosticEngine
+from srs_agent.agent.nl_intent import auto_mount_paths_from_prompt, infer_udt_stitching_intent
 from srs_agent.config import get_settings
 from srs_agent.data.etl_srs import ingest_srs_inputs
 from srs_agent.data.workspace import Workspace, make_run_mount
@@ -125,31 +126,49 @@ def render_workbench() -> None:
 
     # --- Tab 2: 智能闭环诊断与 HITL 恢复 ---
     with tab_diag:
-        st.subheader("自然语言诊断与 Closure Gate 核验报告")
-        sel_runs = st.multiselect("选择诊断挂载轮次", options=run_ids, default=run_ids[:1])
-        c_cell, c_rnti, c_slot = st.columns(3)
+        st.subheader("自然语言对话诊断（支持直接写本地路径自动导入 + UDT 单用户重接拼接）")
+        sel_runs = st.multiselect(
+            "选择已挂载轮次（若下方提问中直接写了目录/文件路径如 D:/Tmp，将自动导入并挂载，无需手选）",
+            options=run_ids,
+            default=run_ids[:1],
+        )
+        c_cell, c_rnti, c_slot, c_udt = st.columns(4)
         f_cell = c_cell.text_input("限定小区 logicCellId (可选)", value="")
         f_rnti = c_rnti.text_input("限定用户 C-RNTI (可选)", value="")
         f_slot = c_slot.text_input("限定时隙窗 start:end (可选)", value="")
+        udt_override = c_udt.checkbox("强制开启 UDT 跨 C-RNTI 重接拼接", value=False)
 
         question = st.text_area(
-            "输入诊断问题",
-            value="分析 srsSpfSwitch 切换前后的突变与局部异常，排查是否有 4 流子群劣化。",
+            "输入自然语言诊断问题",
+            value="我在D:/Tmp下放置了一份数据，是一个用户的所有数据，分析其TA在这段时间中的变化",
         )
-        if st.button("启动闭环诊断") and sel_runs:
-            slot_tuple = None
-            if ":" in f_slot:
-                p = f_slot.split(":")
-                slot_tuple = (int(p[0]), int(p[1]))
-            scope = ScopeFilter(
-                logic_cell_ids=[int(f_cell)] if f_cell.strip() else None,
-                crntis=[int(f_rnti)] if f_rnti.strip() else None,
-                slot_range=slot_tuple,
-            )
-            mounts = ws.list_runs(sel_runs)
-            eng = DiagnosticEngine(ws, offline_mode=offline_toggle)
-            out = eng.run_diagnosis(question=question, runs=mounts, scope=scope)
-            st.session_state["last_diagnosis"] = out
+        if st.button("启动闭环诊断"):
+            auto_out = auto_mount_paths_from_prompt(question, ws)
+            if auto_out.runs:
+                mounts = auto_out.runs
+                st.info(f"已从自然语言自动识别并挂载路径 `{auto_out.detected_paths}` -> `run={mounts[0].run_id}`")
+            else:
+                mounts = ws.list_runs(sel_runs) if sel_runs else []
+
+            if not mounts:
+                st.error("未找到可用数据轮次：请在问题中提供真实存在的本地目录/文件路径，或先在页签 1 导入。")
+            else:
+                slot_tuple = None
+                if ":" in f_slot:
+                    p = f_slot.split(":")
+                    slot_tuple = (int(p[0]), int(p[1]))
+                use_udt = udt_override or infer_udt_stitching_intent(question)
+                if use_udt:
+                    st.info("已启用 UDT 单用户模式：跨重接 C-RNTI 按统一 radio_slot 串联连续轨迹。")
+                scope = ScopeFilter(
+                    logic_cell_ids=[int(f_cell)] if f_cell.strip() else None,
+                    crntis=[int(f_rnti)] if f_rnti.strip() else None,
+                    slot_range=slot_tuple,
+                    stitch_across_crnti=use_udt,
+                )
+                eng = DiagnosticEngine(ws, offline_mode=offline_toggle)
+                out = eng.run_diagnosis(question=question, runs=mounts, scope=scope)
+                st.session_state["last_diagnosis"] = out
 
         last_diag = st.session_state.get("last_diagnosis")
         if last_diag:

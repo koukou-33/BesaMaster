@@ -11,8 +11,6 @@ trigger_keywords:
   - "相关"
   - "时滞"
   - "预期"
-  - "ta"
-  - "ds"
   - "耦合"
 
 default_goals:

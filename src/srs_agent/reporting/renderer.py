@@ -82,10 +82,32 @@ def build_deterministic_claims_from_artifacts(
             cp_cnt = int(sd.get("change_point_count", 0))
             s_cnt = int(sd.get("series_count", 0))
             tops = sd.get("top_change_points", [])
+            udt_flag = bool(sd.get("udt_stitched", False))
+            udt_prefix = ""
+            extra_udt_metrics: dict[str, Any] = {}
+            if udt_flag:
+                rnti_cnt = int(sd.get("distinct_crnti_count", 0))
+                rec_cnt = int(sd.get("reconnection_count", 0))
+                udt_prefix = (
+                    f"已开启 UDT 单用户模式跨 {rnti_cnt} 个 C-RNTI 拼接连续轨迹（检出 {rec_cnt} 次重接切换），"
+                )
+                extra_udt_metrics = {
+                    "distinct_crnti_count": rnti_cnt,
+                    "reconnection_count": rec_cnt,
+                }
+            wf_map = sd.get("series_waveforms", {})
+            wf_note = ""
+            if wf_map:
+                first_wf = next(iter(wf_map.values()))
+                if first_wf.get("min_val") is not None and first_wf.get("max_val") is not None:
+                    wf_note = (
+                        f"（首序列范围 [{first_wf['min_val']}, {first_wf['max_val']}]，"
+                        f"均值={first_wf['mean']}，斜率={first_wf['slope_per_sec']}/s）"
+                    )
             if tops:
                 t0 = tops[0]
                 stmt = (
-                    f"按 `{sd.get('data_level')}` 分线（共 {s_cnt} 条序列）扫描 `{metric}`，"
+                    f"{udt_prefix}按 `{sd.get('data_level')}` 分线（共 {s_cnt} 条序列）扫描 `{metric}`{wf_note}，"
                     f"检出 {cp_cnt} 处显著突变，首位突变位于 radio_slot={t0['change_slot']} "
                     f"（类型={t0['kind']}，均值变化={t0['delta_mean']}，z={t0['z_score']}）。"
                 )
@@ -93,10 +115,14 @@ def build_deterministic_claims_from_artifacts(
                     "change_point_count": cp_cnt,
                     "top_change_slot": t0["change_slot"],
                     "delta_mean": t0["delta_mean"],
+                    **extra_udt_metrics,
                 }
             else:
-                stmt = f"按 `{sd.get('data_level')}` 分线（共 {s_cnt} 条序列）扫描 `{metric}`，未检出超阈值突变点。"
-                metrics_map = {"change_point_count": 0, "series_count": s_cnt}
+                stmt = (
+                    f"{udt_prefix}按 `{sd.get('data_level')}` 分线（共 {s_cnt} 条序列）扫描 `{metric}`{wf_note}，"
+                    f"未检出超阈值突变点。"
+                )
+                metrics_map = {"change_point_count": 0, "series_count": s_cnt, **extra_udt_metrics}
             claims.append(
                 VerifiedClaim(
                     claim_id=f"clm_{seq:03d}",

@@ -77,6 +77,7 @@ def analyze_metric_coupling(
             "run_id",
             "file_id",
             "file_row_id",
+            "domain_id",
             "radio_slot",
             "cell_key",
             "crnti",
@@ -96,6 +97,7 @@ def analyze_metric_coupling(
         cnames = [d[0] for d in cur.description]
         all_rows = [dict(zip(cnames, r, strict=False)) for r in cur.fetchall()]
 
+    stitch_udt = bool(scope and scope.stitch_across_crnti)
     # 同实体同 slot 精确配对（若同实体同 slot 出现重复测量，排除冲突重复点保证一对一）
     grouped_entity: dict[str, dict[int, list[dict[str, Any]]]] = {}
     for r in all_rows:
@@ -103,6 +105,9 @@ def analyze_metric_coupling(
             continue
         if spec_x.data_level == "cell" and spec_y.data_level == "cell":
             ekey = str(r.get("cell_key", "cell"))
+        elif stitch_udt:
+            dom = r.get("domain_id") or "dom"
+            ekey = f"udt_{dom}|res={r.get('resourceId', 'na')}"
         else:
             seg = r.get("segment_id") or f"rnti_{r.get('crnti', 'na')}"
             ekey = f"{seg}|res={r.get('resourceId', 'na')}"

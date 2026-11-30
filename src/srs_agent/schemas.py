@@ -155,6 +155,7 @@ class ScopeFilter(BaseModel):
     domain_id: str | None = None
     slot_range: tuple[int, int] | None = None
     record_ids: list[int] | None = None
+    stitch_across_crnti: bool = False
 
 
 class BudgetConfig(BaseModel):

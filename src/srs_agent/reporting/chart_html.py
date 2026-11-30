@@ -190,11 +190,11 @@ def build_series_traces_from_rows(
     metric_col: str,
     data_level: str,
     file_id_to_name: dict[str, str],
+    stitch_across_crnti: bool = False,
 ) -> tuple[list[TraceSeriesInput], dict[int, str], str]:
     """根据字段 data_level 自动执行折线分线契约：
-    - resource 级：按 (segment_id, resourceId) 拆分为独立曲线消除多天线轮发假锯齿
-    - ue 级：按 segment_id 绘阶跃线
-    - cell 级：按 cell_key 分线
+    - 常规模式：resource 级按 (segment_id, resourceId) 拆分为独立曲线消除多天线轮发假锯齿；ue 级按 segment_id 绘阶跃线；
+    - UDT 单用户模式 (stitch_across_crnti=True)：不同 crnti 代表同一物理用户重接/切换，跨 crnti 按 (domain_id, resourceId) 或 domain_id 直接时序拼接。
     """
     file_map: dict[int, str] = {}
     fid_to_idx: dict[str, int] = {}
@@ -202,7 +202,14 @@ def build_series_traces_from_rows(
         fid_to_idx[fid] = idx
         file_map[idx] = fname
 
-    if data_level == "resource":
+    if stitch_across_crnti:
+        if data_level == "cell":
+            split_policy = "cell: cell_key"
+        elif data_level == "ue":
+            split_policy = "UDT single-UE stitched: domain_id (cross-CRNTI step)"
+        else:
+            split_policy = f"UDT single-UE stitched ({data_level}): (domain_id, resourceId) [cross-CRNTI]"
+    elif data_level == "resource":
         split_policy = "resource: (segment_id, resourceId)"
     elif data_level == "ue":
         split_policy = "ue: segment_id (step)"
@@ -220,6 +227,13 @@ def build_series_traces_from_rows(
         run_prefix = f"{r.get('run_id')} | " if r.get("run_id") else ""
         if data_level == "cell":
             gkey = f"{run_prefix}{r.get('cell_key', 'cell')}"
+        elif stitch_across_crnti:
+            dom = r.get("domain_id") or "dom"
+            if data_level == "ue":
+                gkey = f"{run_prefix}UDT_UE ({dom})"
+            else:
+                res = r.get("resourceId", "na")
+                gkey = f"{run_prefix}UDT_UE ({dom}) | res={res}"
         elif data_level == "ue":
             gkey = f"{run_prefix}{r.get('segment_id') or r.get('crnti', 'ue')}"
         else:
@@ -252,7 +266,12 @@ def build_series_traces_from_rows(
             sfn = item.get("frmNum")
             slot_in_f = item.get("slot_in_frame")
             t_str = item.get("uwTime") or ""
-            ext = f"| {t_str} SFN={sfn}/{slot_in_f}" if sfn is not None else ""
+            rnti_tag = (
+                f" crnti={item.get('crnti')}"
+                if (stitch_across_crnti and item.get("crnti") is not None)
+                else ""
+            )
+            ext = f"| {t_str} SFN={sfn}/{slot_in_f}{rnti_tag}" if sfn is not None else rnti_tag
             extras.append(ext)
 
         traces.append(

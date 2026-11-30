@@ -15,7 +15,17 @@
 ```powershell
 cd D:\Project\TryTry\srs-agent
 
-# 1. 混合容错流式导入（支持单文件、多文件、外场文件夹混合传入；自动去重、短行补空、坏行隔离与 PARTIAL_READY 故障隔离）
+# 0. 【最简推荐】唤起类 codeagent 的交互式自然语言对话框（免手动 ingest，自动识别路径与 UDT 重接拼接）
+.\srsagent.cmd
+# 进入 srsagent> 后直接输入：
+#   我在D:/Tmp下放置了一份数据，是一个用户的所有数据，分析其TA在这段时间中的变化
+#   /open    （一键在浏览器打开生成的全量 WebGL 交互折线图）
+# 或单句直跑：
+.\srsagent.cmd "我在D:/Tmp下放置了一份数据，是一个用户的所有数据，分析其TA在这段时间中的变化" --open-chart
+# 或直接唤起图形化 Web 对话框：
+.\srsagent.cmd --ui
+
+# 1. 显式命令模式：混合容错流式导入（支持单文件、多文件、外场文件夹混合传入；自动去重、短行补空、坏行隔离与 PARTIAL_READY 故障隔离）
 .\.venv\Scripts\srs-agent.exe ingest .\NR_SRS_05-26_17-22-05.csv --experiment demo --run sample_01
 .\.venv\Scripts\srs-agent.exe inspect --run sample_01
 

@@ -23,6 +23,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
 from srs_agent.agent.gate import evaluate_closure_gate
+from srs_agent.agent.nl_intent import infer_udt_stitching_intent
 from srs_agent.agent.verifier import verify_claims_against_artifacts
 from srs_agent.data.workspace import Workspace
 from srs_agent.knowledge.catalog import load_field_catalog
@@ -322,12 +323,13 @@ def _build_tool_schemas() -> list[dict[str, Any]]:
         },
         {
             "name": "detect_change_points",
-            "description": "按 data_level 分线扫描突变区间并生成 WebGL 全量图与 6 维波形摘要",
+            "description": "按 data_level 分线扫描突变区间并生成 WebGL 全量图与 6 维波形摘要（UDT 单用户测试可传 stitch_across_crnti=true 跨重接 C-RNTI 拼接）",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "run_id": {"type": "string"},
                     "metric": {"type": "string"},
+                    "stitch_across_crnti": {"type": "boolean"},
                 },
                 "required": ["run_id", "metric"],
             },
@@ -350,13 +352,14 @@ def _build_tool_schemas() -> list[dict[str, Any]]:
         },
         {
             "name": "analyze_metric_coupling",
-            "description": "单数据内双指标时滞、形态、相关性、三角验证与 3 级预期标尺校验",
+            "description": "单数据内双指标时滞、形态、相关性、三角验证与 3 级预期标尺校验（UDT 单用户可传 stitch_across_crnti=true）",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "run_id": {"type": "string"},
                     "metric_x": {"type": "string"},
                     "metric_y": {"type": "string"},
+                    "stitch_across_crnti": {"type": "boolean"},
                 },
                 "required": ["run_id", "metric_x", "metric_y"],
             },
@@ -468,11 +471,16 @@ def _dispatch_domain_tool(
         )
     if tool_name == "detect_change_points":
         rid = str(arguments.get("run_id") or default_runs[0])
+        eff_scope = (
+            scope.model_copy(update={"stitch_across_crnti": bool(arguments["stitch_across_crnti"])})
+            if "stitch_across_crnti" in arguments
+            else scope
+        )
         return detect_change_points(
             workspace,
             run_id=rid,
             metric=str(arguments["metric"]),
-            scope=scope,
+            scope=eff_scope,
         )
     if tool_name == "scan_subgroup_divergence":
         return scan_subgroup_divergence(
@@ -489,13 +497,18 @@ def _dispatch_domain_tool(
         )
     if tool_name == "analyze_metric_coupling":
         rid = str(arguments.get("run_id") or default_runs[0])
+        eff_scope = (
+            scope.model_copy(update={"stitch_across_crnti": bool(arguments["stitch_across_crnti"])})
+            if "stitch_across_crnti" in arguments
+            else scope
+        )
         return analyze_metric_coupling(
             workspace,
             run_id=rid,
             metric_x=str(arguments["metric_x"]),
             metric_y=str(arguments["metric_y"]),
             third_metrics=arguments.get("third_metrics"),
-            scope=scope,
+            scope=eff_scope,
         )
     if tool_name == "analyze_nonzero_activation":
         rids = arguments.get("run_ids") or default_runs
@@ -975,11 +988,14 @@ class DiagnosticEngine:
     ) -> dict[str, Any]:
         """启动一次完整诊断会话；若触发 HITL 中断则返回 status='INTERRUPTED' 及待确认信息。"""
         aid = analysis_id or f"ana_{uuid.uuid4().hex[:10]}"
+        eff_scope = scope or ScopeFilter()
+        if not eff_scope.stitch_across_crnti and infer_udt_stitching_intent(question):
+            eff_scope = eff_scope.model_copy(update={"stitch_across_crnti": True})
         ctx = AnalysisContext(
             analysis_id=aid,
             question=question,
             runs=runs,
-            scope=scope or ScopeFilter(),
+            scope=eff_scope,
             budget=budget or BudgetConfig(
                 max_steps=self.workspace.settings.max_steps,
                 max_seconds=self.workspace.settings.max_seconds,

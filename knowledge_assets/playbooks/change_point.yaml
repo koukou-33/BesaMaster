@@ -15,6 +15,10 @@ trigger_keywords:
   - "抖动"
   - "振荡"
   - "异常段"
+  - "时间中的变化"
+  - "随时间变化"
+  - "变化趋势"
+  - "时序变化"
 
 default_goals:
   - goal_id: goal_schema_check

@@ -91,6 +91,7 @@ def analyze_nonzero_activation(
             "run_id",
             "file_id",
             "file_row_id",
+            "domain_id",
             "radio_slot",
             "uwTtiCnt1",
             "srsPeriod",
@@ -125,6 +126,7 @@ def analyze_nonzero_activation(
     cycle_keys: list[tuple[str, int] | None] = []
     per_cell_states: dict[str, list[bool | None]] = {}
 
+    stitch_udt = bool(scope and scope.stitch_across_crnti)
     for r in valid_rows:
         v = None if col_absent else r.get("target_val")
         if v is None:
@@ -134,7 +136,7 @@ def analyze_nonzero_activation(
             st = (abs(fv - active_value) < 1e-9) if active_value is not None else (abs(fv) > 0.0)
 
         states.append(st)
-        seg = r.get("segment_id")
+        seg = f"udt_{r.get('domain_id', 'dom')}" if stitch_udt else r.get("segment_id")
         seg_ids.append(seg)
 
         # 轮发周期去重键：优先按 (segment_id, floor(radio_slot / period)) 去重，消除 1T4R(4行) vs 2T4R(2行) 加权偏差

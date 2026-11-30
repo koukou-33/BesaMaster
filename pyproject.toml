@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "srs-agent"
-version = "0.1.0"
-description = "5G NR SRS 基带智能诊断 Agent 系统（v4.5）"
+version = "0.2.0"
+description = "5G NR SRS 基带智能诊断 Agent 系统（v4.7）"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -40,6 +40,7 @@ dev = [
 
 [project.scripts]
 srs-agent = "srs_agent.app.cli:app"
+srsagent = "srs_agent.app.chat_shell:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

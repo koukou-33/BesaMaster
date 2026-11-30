@@ -233,9 +233,9 @@ def detect_series_change_points(
     s = s[order]
     v = v[order]
 
-    # 若为二值/枚举开关列，直接定位精确状态跳变点
+    # 若为二值/小整数枚举开关列（如 0/1 开关或 1/2/4 流数），直接定位精确状态跳变点
     uniq = np.unique(v)
-    if 2 <= uniq.size <= 4:
+    if 2 <= uniq.size <= 4 and float(np.ptp(uniq)) <= 4.0 and float(np.min(uniq)) >= 0.0:
         flips = np.where(np.diff(v) != 0)[0] + 1
         cands: list[ChangePointCandidate] = []
         for idx in flips[:max_candidates]:

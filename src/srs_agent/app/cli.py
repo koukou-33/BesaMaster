@@ -13,6 +13,8 @@ from srs_agent.agent.code_handoff import (
     validate_and_apply_code_catalog_patch,
 )
 from srs_agent.agent.graph import DiagnosticEngine
+from srs_agent.agent.nl_intent import auto_mount_paths_from_prompt
+from srs_agent.app.chat_shell import run_interactive_session
 from srs_agent.config import get_settings
 from srs_agent.data.etl_srs import ingest_srs_inputs
 from srs_agent.data.workspace import Workspace, make_run_mount
@@ -60,6 +62,7 @@ def _build_scope(
     resource_id: int | None = None,
     domain_id: str | None = None,
     slot_range: str | None = None,
+    stitch_across_crnti: bool = False,
 ) -> ScopeFilter:
     return ScopeFilter(
         logic_cell_ids=[cell] if cell is not None else None,
@@ -69,6 +72,7 @@ def _build_scope(
         resource_ids=[resource_id] if resource_id is not None else None,
         domain_id=domain_id,
         slot_range=_parse_slot_range(slot_range),
+        stitch_across_crnti=stitch_across_crnti,
     )
 
 
@@ -210,12 +214,21 @@ def cmd_changepoints(
     crnti: Annotated[int | None, typer.Option("--crnti", help="按 crnti 筛选")] = None,
     resource_id: Annotated[int | None, typer.Option("--resource-id", help="按 resourceId 筛选")] = None,
     slot_range: Annotated[str | None, typer.Option("--slot-range", help="start:end 区间")] = None,
+    udt: Annotated[
+        bool, typer.Option("--udt/--no-udt", help="UDT 单用户模式：跨重接 C-RNTI 直接拼接连续轨迹")
+    ] = False,
     workspace_dir: Annotated[Path | None, typer.Option("--workspace", help="工作区目录")] = None,
     as_json: Annotated[bool, typer.Option("--json", help="输出纯 JSON")] = False,
 ) -> None:
     """按 data_level 分线扫描突变点，生成全量 WebGL HTML 交互图与 6 维波形特征摘要。"""
     ws = Workspace(get_settings(workspace_dir=workspace_dir))
-    scope = _build_scope(cell=cell, crnti=crnti, resource_id=resource_id, slot_range=slot_range)
+    scope = _build_scope(
+        cell=cell,
+        crnti=crnti,
+        resource_id=resource_id,
+        slot_range=slot_range,
+        stitch_across_crnti=udt,
+    )
     art = detect_change_points(ws, run_id=run, metric=metric, scope=scope)
     _emit_artifact(art, as_json)
 
@@ -396,23 +409,47 @@ def cmd_model_check(
     typer.echo(safe_json_dumps(res, indent=2))
 
 
+@app.command("chat")
+def cmd_chat(
+    offline: Annotated[bool, typer.Option("--offline", help="强制使用本地确定性规则编排")] = False,
+    workspace_dir: Annotated[Path | None, typer.Option("--workspace", help="工作区目录")] = None,
+) -> None:
+    """唤起类 codeagent 的多轮自然语言交互式诊断终端（等同直接运行 `srsagent`）。"""
+    ws = Workspace(get_settings(workspace_dir=workspace_dir))
+    run_interactive_session(workspace=ws, offline=offline)
+
+
 @app.command("diagnose")
 def cmd_diagnose(
-    question: Annotated[str, typer.Argument(help="自然语言诊断问题")],
-    run: Annotated[list[str] | None, typer.Option("--run", help="挂载的 run_id（可重复传多个）")] = None,
+    question: Annotated[str, typer.Argument(help="自然语言诊断问题（支持直接在句子中附带目录/文件路径）")],
+    run: Annotated[list[str] | None, typer.Option("--run", help="挂载的 run_id（省略时支持从问题文本自动提取路径挂载）")] = None,
     cell: Annotated[int | None, typer.Option("--cell", help="按 logicCellId 筛选")] = None,
     crnti: Annotated[int | None, typer.Option("--crnti", help="按 crnti 筛选")] = None,
     slot_range: Annotated[str | None, typer.Option("--slot-range", help="区间 start:end")] = None,
+    udt: Annotated[
+        bool, typer.Option("--udt/--no-udt", help="显式强制开启 UDT 单用户跨 C-RNTI 重接拼接（默认按语境自动识别）")
+    ] = False,
     offline: Annotated[bool, typer.Option("--offline", help="强制使用本地确定性规则编排（不调远程模型）")] = False,
     workspace_dir: Annotated[Path | None, typer.Option("--workspace", help="工作区目录")] = None,
     as_json: Annotated[bool, typer.Option("--json", help="输出完整 JSON 结构")] = False,
 ) -> None:
     """执行 LangGraph 3 节点闭环智能诊断并输出核验后的 Markdown 报告。"""
     ws = Workspace(get_settings(workspace_dir=workspace_dir))
-    mounts = ws.list_runs(run_ids=run)
+    if run:
+        mounts = ws.list_runs(run_ids=run)
+    else:
+        auto_out = auto_mount_paths_from_prompt(question, ws)
+        mounts = auto_out.runs if auto_out.runs else ws.list_runs()
     if not mounts:
-        raise typer.BadParameter("No matching runs found in workspace. Run `srs-agent ingest` first.")
-    scope = _build_scope(cell=cell, crnti=crnti, slot_range=slot_range)
+        raise typer.BadParameter(
+            "No runs found. Pass `--run`, include a valid path in your question (e.g. '我在D:/Tmp下放了数据...'), or run `srs-agent ingest`."
+        )
+    scope = _build_scope(
+        cell=cell,
+        crnti=crnti,
+        slot_range=slot_range,
+        stitch_across_crnti=udt,
+    )
     engine = DiagnosticEngine(ws, offline_mode=offline)
     result = engine.run_diagnosis(question=question, runs=mounts, scope=scope)
     if as_json or result["status"] != "COMPLETED":

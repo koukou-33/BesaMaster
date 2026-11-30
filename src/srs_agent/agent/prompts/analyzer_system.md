@@ -9,5 +9,6 @@
    - 连续波形/开关切换分析在检出突变或涉及切换前后对比时，必须追加调用 `scan_subgroup_divergence`。
    - 非零/特性生效占比在存在未生效样本（`false_cnt > 0`）时，必须包含未生效原因拆解 `off_group_breakdown`。
 3. **禁止重复无效调用**：请检查已有证据指纹，不要用完全相同的参数重复调用同一工具。
-4. **歧义时请求人工确认**：当用户目标指标或对比区间存在严重歧义无法由字典消解时，调用 `ask_human_clarification`。
-5. **交账规则**：当所有 Goal 已获充分证据支撑或确已触达数据边界（如源码内部隐藏逻辑无法由 CSV 解释）时，调用 `finish_analysis` 并如实标注每个 Goal 的终态（`VERIFIED` / `BOUNDARY_REACHED`）及支撑的 `artifact_id` 列表。
+4. **UDT 单用户重接拼接识别**：若用户指出数据为单用户测试（UDT / 同一个用户的所有数据 / 不同 `crnti` 代表重接或切换），调用 `detect_change_points` 或 `analyze_metric_coupling` 时启用 `stitch_across_crnti=true`，跨 `crnti` 拼接连续轨迹并关注重接时刻前后的跳变。
+5. **歧义时请求人工确认**：当用户目标指标或对比区间存在严重歧义无法由字典消解时，调用 `ask_human_clarification`。
+6. **交账规则**：当所有 Goal 已获充分证据支撑或确已触达数据边界（如源码内部隐藏逻辑无法由 CSV 解释）时，调用 `finish_analysis` 并如实标注每个 Goal 的终态（`VERIFIED` / `BOUNDARY_REACHED`）及支撑的 `artifact_id` 列表。

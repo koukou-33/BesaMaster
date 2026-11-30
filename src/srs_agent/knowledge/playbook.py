@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -80,7 +81,9 @@ def match_playbook_for_question(
     if not pbs:
         return None
 
-    q_low = question.lower()
+    # 剥离问句内嵌的盘符路径（如 D:/Data_Tmp），避免路径名中的字母子串干扰意图关键词打分
+    q_clean = re.sub(r"[A-Za-z]:[\\/][^\s，。；！？,;!?\r\n]*", " ", question)
+    q_low = q_clean.lower()
     arms = {r.arm for r in runs}
     has_ab_arms = ("A" in arms and "B" in arms)
 
@@ -88,12 +91,19 @@ def match_playbook_for_question(
     for pid, spec in pbs.items():
         sc = 0.0
         for kw in spec.trigger_keywords:
-            if kw.lower() in q_low:
+            kw_low = kw.lower()
+            if len(kw_low) <= 2 and kw_low.isascii():
+                if re.search(rf"\b{re.escape(kw_low)}\b", q_low):
+                    sc += 2.0
+            elif kw_low in q_low:
                 sc += 2.0
         if pid == "ab_comparison" and has_ab_arms:
             sc += 3.5
-        # 若问句同时提到切换前后 + 关联指标，优先命中 change_point 剧本并联动深挖
-        if pid == "change_point" and any(x in q_low for x in ("切换", "突变", "跳变", "局部异常")):
+        # 若问句提到切换前后、突变跳变或单指标时序变化趋势，优先命中 change_point 剧本
+        if pid == "change_point" and any(
+            x in q_low
+            for x in ("切换", "突变", "跳变", "局部异常", "时间中的变化", "随时间变化", "变化趋势", "时序变化")
+        ):
             sc += 1.5
         if sc > 0:
             scores[pid] = sc
