@@ -8,137 +8,322 @@
     :root {
       --bg: #0f172a;
       --panel: #1e293b;
+      --panel-2: #0b1220;
       --border: #334155;
-      --text: #f1f5f9;
+      --text: #e2e8f0;
       --muted: #94a3b8;
       --accent: #38bdf8;
+      --danger: #f43f5e;
       --btn: #0284c7;
       --btn-hover: #0369a1;
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      padding: 12px 16px 16px;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Microsoft YaHei", sans-serif;
       background: var(--bg);
       color: var(--text);
-    }
-    .header-bar {
       display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 12px;
-      margin-bottom: 8px;
+      flex-direction: column;
+      min-height: 100vh;
+    }
+    header {
+      padding: 10px 16px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      display: flex;
       flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
     }
-    .header-title {
-      font-size: 16px;
+    .title-wrap h1 {
+      margin: 0;
+      font-size: 15px;
       font-weight: 600;
+      letter-spacing: 0.2px;
     }
-    .header-meta {
+    .title-wrap .sub {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+    .badge {
+      display: inline-block;
+      padding: 1px 7px;
+      border-radius: 4px;
+      font-size: 11px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--accent);
+      margin-left: 6px;
+    }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+    }
+    .btn-group {
+      display: inline-flex;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow: hidden;
+    }
+    button.ctrl-btn, select.ctrl-sel {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 5px 10px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .btn-group button.ctrl-btn {
+      border: none;
+      border-right: 1px solid var(--border);
+      border-radius: 0;
+    }
+    .btn-group button.ctrl-btn:last-child { border-right: none; }
+    button.ctrl-btn:hover, select.ctrl-sel:hover { border-color: var(--accent); }
+    button.ctrl-btn.active {
+      background: var(--btn-hover);
+      color: #fff;
+    }
+    .meta-strip {
+      padding: 5px 16px;
+      background: #131c31;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
       font-size: 12px;
       color: var(--muted);
     }
+    .diamond-icon {
+      width: 8px;
+      height: 8px;
+      border: 1.8px solid var(--danger);
+      transform: rotate(45deg);
+      display: inline-block;
+      margin-right: 5px;
+    }
     #chart-root {
+      flex: 1;
       width: 100%;
-      height: 68vh;
-      min-height: 460px;
-      background: var(--panel);
+      min-height: {{ chart_min_height_px }}px;
+      padding: 8px 12px 4px;
+    }
+    #chart-root .plotly-graph-div {
       border: 1px solid var(--border);
       border-radius: 8px;
       overflow: hidden;
     }
-    .trace-panels {
+    footer {
+      background: var(--panel);
+      border-top: 1px solid var(--border);
+      padding: 8px 16px 12px;
       display: grid;
       grid-template-columns: 1fr 1fr;
       gap: 12px;
-      margin-top: 10px;
+      font-size: 12px;
     }
-    @media (max-width: 960px) {
-      .trace-panels { grid-template-columns: 1fr; }
+    @media (max-width: 900px) {
+      footer { grid-template-columns: 1fr; }
     }
-    .trace-card {
-      background: var(--panel);
+    .trace-box {
+      background: var(--panel-2);
       border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 10px 14px;
-      font-size: 13px;
+      border-radius: 6px;
+      padding: 8px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
     }
-    .trace-card h4 {
-      margin: 0 0 6px;
-      font-size: 13px;
-      color: var(--accent);
+    .trace-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      color: var(--muted);
+      font-size: 11.5px;
+      gap: 8px;
     }
     .cmd-row {
       display: flex;
       align-items: center;
+      justify-content: space-between;
       gap: 8px;
-      margin-top: 6px;
     }
-    .cmd-box {
+    code.cmd-box {
       flex: 1;
-      background: #0b1120;
+      font-family: Consolas, Menlo, Monaco, monospace;
+      font-size: 11.5px;
+      color: #7dd3fc;
+      background: #070d19;
       border: 1px solid var(--border);
-      color: #e2e8f0;
-      padding: 6px 8px;
       border-radius: 4px;
-      font-family: Consolas, Monaco, monospace;
-      font-size: 12px;
-      overflow-x: auto;
+      padding: 5px 8px;
       white-space: nowrap;
+      overflow-x: auto;
     }
-    button.act-btn {
+    button.copy-btn {
       background: var(--btn);
       color: #fff;
       border: none;
       border-radius: 4px;
-      padding: 6px 10px;
-      font-size: 12px;
+      padding: 5px 10px;
+      font-size: 11.5px;
       cursor: pointer;
       white-space: nowrap;
     }
-    button.act-btn:hover { background: var(--btn-hover); }
+    button.copy-btn:hover { background: var(--btn-hover); }
   </style>
 </head>
 <body>
-  <div class="header-bar">
-    <div class="header-title">{{ title }}</div>
-    <div class="header-meta">
-      artifact_id: <strong>{{ artifact_id }}</strong> |
-      总原始点数: <strong>{{ total_points }}</strong>（无降采样 WebGL Scattergl） |
-      分线粒度: <strong>{{ split_policy }}</strong>
+  <header>
+    <div class="title-wrap">
+      <h1>{{ title }} <span class="badge">{{ artifact_id }}</span></h1>
+      <div class="sub">
+        纯散点不连线（mode=markers，忠实暴露 DRX 空档与毛刺）｜
+        总原始点数：<strong>{{ total_points }}</strong>｜
+        分色维度：<strong>{{ split_policy }}</strong>
+      </div>
     </div>
+    <div class="controls">
+      <span>横轴刻度：</span>
+      <select id="xAxisMode" class="ctrl-sel">
+        <option value="dual" selected>时分秒 + 帧/时隙（自适应）</option>
+        <option value="hms">仅时分秒 (HH:MM:SS)</option>
+        <option value="sfn">仅帧/时隙 (F:frm/slot)</option>
+        <option value="slot">底层 radio_slot</option>
+      </select>
+      <div class="btn-group">
+        <button id="modeZoom" class="ctrl-btn active" type="button" title="拖拽放大 / 滚轮缩放 / 单击选点溯源">缩放 / 点选</button>
+        <button id="modeBox" class="ctrl-btn" type="button" title="拖拽框选区间导出 radio_slot 范围">框选区间 (Box Select)</button>
+      </div>
+      <button id="resetZoom" class="ctrl-btn" type="button">重置视图</button>
+    </div>
+  </header>
+
+  <div class="meta-strip">
+    <span id="viewportMeta">滚轮缩放｜左键拖拽放大｜缩放到 ≤ 2.0s 自动展开毫秒 (.mmm) 与精确时隙 (F:frm/slot)</span>
+    <span><span class="diamond-icon"></span>空心红菱形：物理极端值 (is_extreme_value=true)｜每点仅挂 4 整数轻量指针</span>
   </div>
 
   <div id="chart-root">{{ plotly_div_html | safe }}</div>
 
-  <div class="trace-panels">
-    <div class="trace-card">
-      <h4>单击数据点溯源栏（O(1) 原始宽表回查）</h4>
-      <div id="click-info">点击图上任意数据点查看源文件行号与生成回查命令…</div>
+  <footer>
+    <div class="trace-box">
+      <div class="trace-head">
+        <span>[单击数据点溯源] 轻量指针：[record_id, file_idx, file_row_id, radio_slot]</span>
+        <span id="click-info">尚未点击数据点</span>
+      </div>
       <div class="cmd-row">
         <code id="click-cmd" class="cmd-box">srs-agent explain --artifact {{ artifact_id }} --record-id &lt;点击数据点&gt;</code>
-        <button class="act-btn" onclick="copyText('click-cmd', this)">一键复制</button>
+        <button class="copy-btn" type="button" onclick="copyText('click-cmd', this)">一键复制</button>
       </div>
     </div>
 
-    <div class="trace-card">
-      <h4>鼠标框选区间栏（右上工具栏切换 Box Select 框选 a2 / b2 区间）</h4>
-      <div id="box-info">使用工具栏 Box Select 框选一段波形自动提取左闭右开 radio_slot 区间…</div>
+    <div class="trace-box">
+      <div class="trace-head">
+        <span>[框选区间深挖] 切换上方“框选区间”拖拽圈出异常时间窗 [start, end)</span>
+        <span id="box-info">尚未框选区间</span>
+      </div>
       <div class="cmd-row">
-        <code id="box-cmd" class="cmd-box">srs-agent deep-dive --run &lt;run_id&gt; --slot-range &lt;start:end&gt;</code>
-        <button class="act-btn" onclick="copyText('box-cmd', this)">一键复制</button>
-        <button class="act-btn" onclick="exportSelectionJson()">导出选区 JSON</button>
+        <code id="box-cmd" class="cmd-box">srs-agent plot --run &lt;run_id&gt; --metrics {{ metrics_csv }} --slot-range &lt;start:end&gt;</code>
+        <button class="copy-btn" type="button" onclick="copyText('box-cmd', this)">一键复制</button>
+        <button class="copy-btn" type="button" onclick="exportSelectionJson()">导出选区 JSON</button>
       </div>
     </div>
-  </div>
+  </footer>
 
   <script>
     const ARTIFACT_ID = {{ artifact_id_json | safe }};
     const RUN_IDS = {{ run_ids_json | safe }};
-    const METRIC_NAME = {{ metric_json | safe }};
+    const METRIC_NAMES = {{ metrics_json | safe }};
     const FILE_MAP = {{ file_map_json | safe }};
+    const EPOCH_ANCHOR = {{ epoch_anchor_json | safe }};
+    const DEFAULT_X_RANGE = {{ default_x_range_json | safe }};
+    const BOTTOM_XAXIS_KEY = {{ bottom_xaxis_key_json | safe }};
+
+    let currentXMode = "dual";
+    let currentXRange = DEFAULT_X_RANGE.slice();
+    let isUpdatingTicks = false;
     let lastSelectionPayload = null;
+
+    function slotToSfnParts(slot) {
+      const r = Math.round(slot);
+      const inCycle = ((r % 20480) + 20480) % 20480;
+      return { frm: Math.floor(inCycle / 20), s: inCycle % 20 };
+    }
+
+    function slotToWallTime(slot, showMs) {
+      const slotsPerSec = EPOCH_ANCHOR.slotsPerSec || 2000.0;
+      const msPerSlot = 1000.0 / slotsPerSec;
+      const totalMs = Math.round(
+        (EPOCH_ANCHOR.baseSecOfDay || 0) * 1000 + (slot - (EPOCH_ANCHOR.baseSlot || 0)) * msPerSlot
+      );
+      const dayMs = ((totalMs % 86400000) + 86400000) % 86400000;
+      const h = Math.floor(dayMs / 3600000);
+      const m = Math.floor((dayMs % 3600000) / 60000);
+      const s = Math.floor((dayMs % 60000) / 1000);
+      const ms = dayMs % 1000;
+      const pad2 = (n) => String(n).padStart(2, "0");
+      const base = pad2(h) + ":" + pad2(m) + ":" + pad2(s);
+      return showMs ? (base + "." + String(ms).padStart(3, "0")) : base;
+    }
+
+    function computeAdaptiveTicks(xMin, xMax, mode) {
+      const lo = Math.min(xMin, xMax);
+      const hi = Math.max(xMin, xMax);
+      const spanSlots = Math.max(1, hi - lo);
+      const slotsPerSec = EPOCH_ANCHOR.slotsPerSec || 2000.0;
+      const spanSec = spanSlots / slotsPerSec;
+      const showMs = spanSec <= 2.0;
+      const tickCount = 7;
+      const vals = [];
+      const texts = [];
+      for (let i = 0; i < tickCount; i++) {
+        const s = lo + (i / (tickCount - 1)) * spanSlots;
+        const r = Math.round(s);
+        vals.push(r);
+        const parts = slotToSfnParts(r);
+        if (mode === "dual") {
+          const topRow = EPOCH_ANCHOR.hasWallTime ? slotToWallTime(r, showMs) : ("slot " + r);
+          const subRow = showMs ? ("F:" + parts.frm + "/" + parts.s) : ("F:" + parts.frm);
+          texts.push(topRow + "<br>" + subRow);
+        } else if (mode === "hms") {
+          texts.push(EPOCH_ANCHOR.hasWallTime ? slotToWallTime(r, showMs) : String(r));
+        } else if (mode === "sfn") {
+          texts.push("F:" + parts.frm + "/" + parts.s);
+        } else {
+          texts.push(String(r));
+        }
+      }
+      return { vals, texts, spanSec, showMs };
+    }
+
+    function applyTicksToPlot(plotDiv, xMin, xMax) {
+      if (!plotDiv || isUpdatingTicks) return;
+      const info = computeAdaptiveTicks(xMin, xMax, currentXMode);
+      const upd = {};
+      upd[BOTTOM_XAXIS_KEY + ".tickmode"] = "array";
+      upd[BOTTOM_XAXIS_KEY + ".tickvals"] = info.vals;
+      upd[BOTTOM_XAXIS_KEY + ".ticktext"] = info.texts;
+      isUpdatingTicks = true;
+      Plotly.relayout(plotDiv, upd).finally(function () {
+        isUpdatingTicks = false;
+      });
+      const leftWall = EPOCH_ANCHOR.hasWallTime ? slotToWallTime(xMin, true) : ("slot " + Math.round(xMin));
+      const rightWall = EPOCH_ANCHOR.hasWallTime ? slotToWallTime(xMax, true) : ("slot " + Math.round(xMax));
+      document.getElementById("viewportMeta").textContent =
+        "当前视口: " + leftWall + " ~ " + rightWall +
+        " (跨度 " + info.spanSec.toFixed(3) + "s, " +
+        (info.showMs ? "微观毫秒+精确时隙模式" : "宏观秒+帧号模式") + ")";
+    }
 
     function copyText(elemId, btn) {
       const txt = document.getElementById(elemId).textContent;
@@ -154,12 +339,12 @@
       }
       const orig = btn.textContent;
       btn.textContent = "已复制!";
-      setTimeout(() => { btn.textContent = orig; }, 1200);
+      setTimeout(function () { btn.textContent = orig; }, 1200);
     }
 
     function exportSelectionJson() {
       if (!lastSelectionPayload) {
-        alert("请先在图表中使用 Box Select 框选至少一个数据点。");
+        alert("请先切换至“框选区间 (Box Select)”并在图表上框选至少一个数据点。");
         return;
       }
       const blob = new Blob([JSON.stringify(lastSelectionPayload, null, 2)], { type: "application/json" });
@@ -175,6 +360,55 @@
       const plotDiv = document.querySelector("#chart-root .plotly-graph-div");
       if (!plotDiv) return;
 
+      applyTicksToPlot(plotDiv, currentXRange[0], currentXRange[1]);
+
+      document.getElementById("xAxisMode").addEventListener("change", function (e) {
+        currentXMode = e.target.value;
+        applyTicksToPlot(plotDiv, currentXRange[0], currentXRange[1]);
+      });
+
+      document.getElementById("modeZoom").addEventListener("click", function () {
+        document.getElementById("modeZoom").classList.add("active");
+        document.getElementById("modeBox").classList.remove("active");
+        Plotly.relayout(plotDiv, { dragmode: "zoom" });
+      });
+
+      document.getElementById("modeBox").addEventListener("click", function () {
+        document.getElementById("modeBox").classList.add("active");
+        document.getElementById("modeZoom").classList.remove("active");
+        Plotly.relayout(plotDiv, { dragmode: "select" });
+      });
+
+      document.getElementById("resetZoom").addEventListener("click", function () {
+        currentXRange = DEFAULT_X_RANGE.slice();
+        const upd = { "xaxis.range": currentXRange.slice() };
+        Plotly.relayout(plotDiv, upd).then(function () {
+          applyTicksToPlot(plotDiv, currentXRange[0], currentXRange[1]);
+        });
+      });
+
+      plotDiv.on("plotly_relayout", function (ev) {
+        if (!ev || isUpdatingTicks) return;
+        let x0 = null;
+        let x1 = null;
+        for (const k of Object.keys(ev)) {
+          if (/^xaxis\d*\.range\[0\]$/.test(k)) x0 = Number(ev[k]);
+          if (/^xaxis\d*\.range\[1\]$/.test(k)) x1 = Number(ev[k]);
+          if (/^xaxis\d*\.range$/.test(k) && Array.isArray(ev[k]) && ev[k].length === 2) {
+            x0 = Number(ev[k][0]);
+            x1 = Number(ev[k][1]);
+          }
+          if (/^xaxis\d*\.autorange$/.test(k) && ev[k] === true) {
+            x0 = DEFAULT_X_RANGE[0];
+            x1 = DEFAULT_X_RANGE[1];
+          }
+        }
+        if (x0 !== null && x1 !== null && Number.isFinite(x0) && Number.isFinite(x1)) {
+          currentXRange = [x0, x1];
+          applyTicksToPlot(plotDiv, x0, x1);
+        }
+      });
+
       plotDiv.on("plotly_click", function (ev) {
         if (!ev || !ev.points || !ev.points.length) return;
         const pt = ev.points[0];
@@ -185,9 +419,10 @@
         const fileRow = cd[2];
         const radioSlot = cd[3];
         const fileName = FILE_MAP[String(fileIdx)] || ("file_" + fileIdx);
+        const sfn = slotToSfnParts(radioSlot);
+        const wall = EPOCH_ANCHOR.hasWallTime ? (slotToWallTime(radioSlot, true) + " | ") : "";
         document.getElementById("click-info").textContent =
-          "已选中点：record_id=" + recordId + " | radio_slot=" + radioSlot +
-          " | 源文件=" + fileName + ":第 " + fileRow + " 行 | 值=" + pt.y;
+          wall + "F:" + sfn.frm + "/" + sfn.s + " | " + fileName + ":" + fileRow + " (slot " + radioSlot + ")";
         document.getElementById("click-cmd").textContent =
           "srs-agent explain --artifact " + ARTIFACT_ID + " --record-id " + recordId;
       });
@@ -196,30 +431,33 @@
         if (!ev || !ev.points || !ev.points.length) return;
         let minSlot = Infinity;
         let maxSlot = -Infinity;
-        const recIds = [];
+        const recSet = new Set();
         for (const pt of ev.points) {
           const cd = pt.customdata;
           if (!cd || cd.length < 4) continue;
-          recIds.push(cd[0]);
+          recSet.add(cd[0]);
           const s = cd[3];
           if (s < minSlot) minSlot = s;
           if (s > maxSlot) maxSlot = s;
         }
+        const recIds = Array.from(recSet);
         if (!recIds.length) return;
         const endHalfOpen = maxSlot + 1;
-        const durSec = ((endHalfOpen - minSlot) / 2000.0).toFixed(3);
+        const slotsPerSec = EPOCH_ANCHOR.slotsPerSec || 2000.0;
+        const durSec = ((endHalfOpen - minSlot) / slotsPerSec).toFixed(3);
         document.getElementById("box-info").textContent =
-          "已框选区间：radio_slot [" + minSlot + ", " + endHalfOpen + ")（约 " + durSec +
-          " 秒，共 " + recIds.length + " 个原始点）";
+          "slot [" + minSlot + ", " + endHalfOpen + ") ｜ 约 " + durSec + "s ｜ " + recIds.length + " 个唯一记录";
         const runFlag = RUN_IDS.length ? (" --run " + RUN_IDS[0]) : "";
+        const metricsArg = METRIC_NAMES.join(",");
         document.getElementById("box-cmd").textContent =
-          "srs-agent deep-dive" + runFlag + " --slot-range " + minSlot + ":" + endHalfOpen + " --metric " + METRIC_NAME;
+          "srs-agent plot" + runFlag + " --metrics " + metricsArg +
+          " --slot-range " + minSlot + ":" + endHalfOpen + " --drill-level resource";
 
         lastSelectionPayload = {
-          schema: "srs-selection.v1",
+          schema: "srs-selection.v2",
           artifact_id: ARTIFACT_ID,
           runs: RUN_IDS,
-          metric: METRIC_NAME,
+          metrics: METRIC_NAMES,
           slot_range_half_open: [minSlot, endHalfOpen],
           point_count: recIds.length,
           record_ids: recIds

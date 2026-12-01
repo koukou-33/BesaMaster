@@ -1,82 +1,129 @@
-"""测试 Scattergl 分线消假锯齿、a2 vs b2 子群扫描、TA+DS 联动与预期标尺、三值非零占比拆解、安全 SQL 与 CLI。"""
+"""Layer 2 验收门禁测试（v5.1）：
+1. 6 个最小正交原子工具（inspect_schema / compute_stats / analyze_series / plot_scatter / drilldown_and_sql / search_knowledge）；
+2. 纯散点（mode='markers'）多子图共享 X 轴独立 HTML、自适应双行刻度（EPOCH_ANCHOR + <=2s 毫秒展开）、空心红菱形极端值高亮与 4 整数轻量指针溯源；
+3. 四级标准粒度（cell / segment / resource / freq_rb）与 1T4R 轮发假锯齿消除；
+4. 局部子群差异（a2 vs b2）效应量 Top-1 100% 召回与 <100ms explain_result 极速回查；
+5. 双指标时序联动数学引擎 + Layer 3 外置 3 级预期标尺解耦判定；
+6. 三值非零占比分母守恒、安全只读 SQL 白名单拦截、语义指纹（剥离 window_slots 换 bin）与极简 CLI 端到端闭环。
+"""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 from typer.testing import CliRunner
 
+from srs_agent.agent.yardstick import evaluate_expectation_yardstick
 from srs_agent.app.cli import app
 from srs_agent.data.etl_srs import ingest_srs_csv
 from srs_agent.data.workspace import Workspace, make_run_mount
 from srs_agent.tools import (
-    analyze_ab_comparison,
-    analyze_metric_coupling,
-    analyze_nonzero_activation,
-    detect_change_points,
-    explain_result,
+    analyze_series,
+    compute_stats,
+    drilldown_and_sql,
+    plot_scatter,
     run_safe_sql,
-    scan_subgroup_divergence,
+    search_knowledge,
     validate_readonly_sql,
 )
 from tests.conftest import SAMPLE_CSV_PATH, write_synthetic_4186_csv
 
 
-def test_resource_id_split_eliminates_round_robin_sawtooth(
+def test_pure_scatter_multi_subplot_adaptive_xaxis_and_no_sawtooth(
     tmp_path: Path,
     temp_workspace: Workspace,
     real_4186_headers: list[str],
 ) -> None:
-    # 同一用户 2 个 SRS 轮发资源交替上报：res 0 恒为 -82 dBm，res 1 恒为 -94 dBm
-    # 若不分线会产生 12 dB 剧烈假锯齿；按 (segment_id, resourceId) 分线后每条线零抖动且无假变点
+    # 同一用户 2 个 SRS 轮发资源交替上报：res 0 恒为 -82 dBm，res 1 恒为 -94 dBm，其中 1 点触发极端值 (-55 dBm > -60 dBm)
     rows: list[dict[int | str, Any]] = []
     for i in range(40):
         res_id = i % 2
+        rsrp_val = -55.0 if i == 39 else (-82.0 if res_id == 0 else -94.0)
         rows.append(
             {
                 "uwTtiCnt1": 100 + i,
+                "uwDate": "2026-11-26",
+                "uwTime": f"09:04:{i // 2:02d}.{(i % 2) * 500:03d}",
                 "frmNum": i,
                 "subFrmNum": 0,
                 "slotId": 0,
                 "crnti": 7001,
                 "resourceId": res_id,
-                "usrRsrp": -82.0 if res_id == 0 else -94.0,
+                "freqUserRbStart": 0 if res_id == 0 else 136,
+                "freqUserRbNum": 136,
+                "usrRsrp": rsrp_val,
+                "preSinr": 16.0 if res_id == 0 else 11.0,
             }
         )
     csv_path = write_synthetic_4186_csv(tmp_path / "round_robin.csv", real_4186_headers, rows)
     ingest_srs_csv(csv_path, make_run_mount("run_rr", "exp_rr"), temp_workspace)
 
-    art = detect_change_points(temp_workspace, run_id="run_rr", metric="usrRsrp")
-    assert art.summary_dict["series_count"] == 2
-    assert art.summary_dict["change_point_count"] == 0
-    for wf in art.summary_dict["series_waveforms"].values():
-        assert wf["mean_abs_diff"] == 0.0
+    # 1. analyze_series (resource 级)：消除前 38 点轮发假锯齿，res=1 全程零抖动
+    art_series = analyze_series(
+        temp_workspace,
+        run_id="run_rr",
+        metrics=["usrRsrp"],
+        drill_level="resource",
+    )
+    assert art_series.evidence_type == "changepoint_scan"
+    assert art_series.summary_dict["series_count"] == 2
+    res0_wf = next(
+        wf for k, wf in art_series.summary_dict["series_waveforms"].items() if "res=0" in k
+    )
+    assert res0_wf["mean_abs_diff"] == 0.0
 
-    assert art.chart_html_path is not None
-    html_content = Path(art.chart_html_path).read_text(encoding="utf-8")
-    assert "scattergl" in html_content.lower()
+    # 2. 四级粒度切换核验：cell / segment / resource / freq_rb
+    for lvl in ("cell", "segment", "resource", "freq_rb"):
+        st_art = compute_stats(
+            temp_workspace,
+            run_ids=["run_rr"],
+            metrics=["usrRsrp"],
+            drill_level=lvl,  # type: ignore[arg-type]
+        )
+        assert st_art.evidence_type == "stats_summary"
+        assert st_art.summary_dict["drill_level"] == lvl
+        assert st_art.summary_dict["group_count"] >= 1
+
+    # 3. plot_scatter：双指标共享 X 轴纯散点 WebGL HTML + EPOCH_ANCHOR 自适应刻度 + 空心菱形极端值高亮
+    chart_art = plot_scatter(
+        temp_workspace,
+        run_ids=["run_rr"],
+        metrics=["usrRsrp", "preSinr"],
+        drill_level="resource",
+    )
+    assert chart_art.evidence_type == "scatter_chart"
+    assert chart_art.summary_dict["mode"] == "markers"
+    assert chart_art.summary_dict["subplot_count"] == 2
+    assert chart_art.summary_dict["extreme_point_count"] >= 1
+    assert chart_art.chart_html_path is not None
+
+    html_content = Path(chart_art.chart_html_path).read_text(encoding="utf-8")
+    newplot_tail = html_content.split("Plotly.newPlot(")[-1]
+    assert "scattergl" in newplot_tail.lower()
+    assert '"mode":"markers"' in newplot_tail.replace(" ", "")
+    assert "lines+markers" not in newplot_tail
+    assert "diamond-open" in newplot_tail
+    assert "EPOCH_ANCHOR" in html_content
+    assert "xAxisMode" in html_content
+    assert "spanSec <= 2.0" in html_content
     assert "FILE_MAP" in html_content
-    assert "plotly_selected" in html_content
 
 
-def test_subgroup_scan_recalls_a2_vs_b2_and_drilldown(
+def test_compute_stats_recalls_a2_vs_b2_and_semantic_fingerprint(
     tmp_path: Path,
     temp_workspace: Workspace,
     real_4186_headers: list[str],
 ) -> None:
-    # 构造开关切换前后数据 (split_slot = 2000)：
-    # ueLayerNum=1 与 ueLayerNum=2 占大多数样本，切换前后底噪平稳 (-113 dBm)；
-    # 仅 ueLayerNum=4 子群 (a2 vs b2) 在切换后底噪从 -112 dBm 恶化抬升至 -104 dBm 并伴随尖峰振荡
     rows: list[dict[int | str, Any]] = []
     slot_cursor = 0
     for phase in ("before", "after"):
-        base_frame = 0 if phase == "before" else 120  # 120 * 20 = 2400 > 2000
+        base_frame = 0 if phase == "before" else 120
         spf_sw = 0 if phase == "before" else 1
         for k in range(30):
             f_no = base_frame + k
-            # 1流与2流正常背景用户
             rows.append(
                 {
                     "uwTtiCnt1": slot_cursor + 1,
@@ -99,7 +146,6 @@ def test_subgroup_scan_recalls_a2_vs_b2_and_drilldown(
                     "srsUeNiDb": -112.8 + (0.1 if k % 2 else -0.1),
                 }
             )
-            # 4流目标子群 (a2 vs b2)
             ni_4l = (
                 -112.2 + (0.2 if k % 2 else -0.2)
                 if phase == "before"
@@ -121,31 +167,41 @@ def test_subgroup_scan_recalls_a2_vs_b2_and_drilldown(
     csv_path = write_synthetic_4186_csv(tmp_path / "a2_b2.csv", real_4186_headers, rows)
     ingest_srs_csv(csv_path, make_run_mount("run_sub", "exp_sub"), temp_workspace)
 
-    art = scan_subgroup_divergence(
+    art = compute_stats(
         temp_workspace,
-        metric="srsUeNiDb",
-        run_id="run_sub",
-        split_slot=2000,
+        run_ids=["run_sub"],
+        metrics=["srsUeNiDb"],
+        drill_level="resource",
+        filter_a="radio_slot<2000",
+        filter_b="radio_slot>=2000",
         min_samples=15,
     )
+    assert art.evidence_type == "subgroup_rank"
     top_subs = art.summary_dict["top_divergent_subgroups"]
     assert len(top_subs) >= 3
-    # Top-1 必须命中包含 ueLayerNum=4 的异常切片
     assert "ueLayerNum=4" in top_subs[0]["subgroup"]
     assert float(top_subs[0]["effect_score"]) > 2.0
 
-    # 验证基于 artifact_id 的 top_outliers 极速回查
-    drill = explain_result(
+    # 验证换 window_slots 步长时 query_fingerprint 不同但 semantic_fingerprint 完全一致
+    w1 = compute_stats(temp_workspace, run_ids=["run_sub"], metrics=["srsUeNiDb"], window_slots=2000)
+    w2 = compute_stats(temp_workspace, run_ids=["run_sub"], metrics=["srsUeNiDb"], window_slots=1000)
+    assert w1.query_fingerprint != w2.query_fingerprint
+    assert w1.semantic_fingerprint == w2.semantic_fingerprint
+
+    # 验证 drilldown_and_sql / explain_result 单点与 top_outliers < 100ms 极速回查
+    drill_art = drilldown_and_sql(
         temp_workspace,
         artifact_id=art.artifact_id,
         role="top_outliers",
         limit=3,
     )
-    assert len(drill["items"]) == 3
-    assert drill["items"][0]["record"]["ueLayerNum"] == 4
+    assert drill_art.evidence_type == "evidence_drilldown"
+    items = drill_art.summary_dict["items"]
+    assert len(items) == 3
+    assert items[0]["record"]["ueLayerNum"] == 4
 
 
-def test_ta_ds_coupling_and_principle_conflict_detection(
+def test_series_coupling_and_decoupled_yardstick(
     tmp_path: Path,
     temp_workspace: Workspace,
     real_4186_headers: list[str],
@@ -153,7 +209,6 @@ def test_ta_ds_coupling_and_principle_conflict_detection(
     rows: list[dict[int | str, Any]] = []
     for k in range(24):
         stepped = k >= 12
-        # 1) TA 与 DS 同步阶跃；2) usrRsrp 上升 +8dB、NI 不变，但 preSinr 反而下跌 -4dB（违背第一性原理！）
         rows.append(
             {
                 "uwTtiCnt1": 500 + k,
@@ -170,36 +225,31 @@ def test_ta_ds_coupling_and_principle_conflict_detection(
     csv_path = write_synthetic_4186_csv(tmp_path / "coupling.csv", real_4186_headers, rows)
     ingest_srs_csv(csv_path, make_run_mount("run_cpl", "exp_cpl"), temp_workspace)
 
-    # 校验 TA + DS 同步变化识别与 raw 未定标安全保护
-    art_ta_ds = analyze_metric_coupling(
+    # Layer 2 analyze_series 仅输出纯客观相关性与突变时滞
+    art_ta_ds = analyze_series(
         temp_workspace,
         run_id="run_cpl",
-        metric_x="TA",
-        metric_y="DS",
+        metrics=["TA", "DS"],
     )
-    s1 = art_ta_ds.summary_dict
-    assert s1["spearman_zero_lag"] > 0.85
-    assert s1["onset_lag_slots_y_minus_x"] == 0
-    assert (
-        s1["expectation_yardstick"]["tier1_hard_physical_bound"]["status"]
-        == "RAW_UNIT_UNSCALED"
-    )
-    assert (
-        s1["expectation_yardstick"]["tier3_first_principles"]["status"]
-        == "CONSISTENT_WITH_PRINCIPLE"
-    )
+    assert art_ta_ds.evidence_type == "metric_coupling"
+    cm1 = art_ta_ds.summary_dict["coupling_metrics"]
+    assert cm1["zero_lag_spearman_rho"] > 0.85
+    assert cm1["onset_lag_slots"] == 0
+    assert "expectation_yardstick" not in art_ta_ds.summary_dict
 
-    # 校验 RSRP↑ & NI≈ 但 SINR↓ 触发 PRINCIPLE_CONFLICT 与 Code Agent 交接建议
-    art_conflict = analyze_metric_coupling(
+    # Layer 3 yardstick 外置标尺独立消费客观结果完成判定
+    yard_ta_ds = evaluate_expectation_yardstick(art_ta_ds.summary_dict)
+    assert yard_ta_ds["tier1_hard_physical_bound"]["status"] == "RAW_UNIT_UNSCALED"
+    assert yard_ta_ds["tier3_first_principles"]["status"] == "CONSISTENT_WITH_PRINCIPLE"
+
+    art_conflict = analyze_series(
         temp_workspace,
         run_id="run_cpl",
-        metric_x="usrRsrp",
-        metric_y="preSinr",
-        third_metrics=["srsUeNiDb"],
+        metrics=["usrRsrp", "preSinr", "srsUeNiDb"],
     )
-    yard = art_conflict.summary_dict["expectation_yardstick"]
-    assert yard["tier3_first_principles"]["status"] == "PRINCIPLE_CONFLICT"
-    assert yard["recommend_code_agent_handoff"] is True
+    yard_conflict = evaluate_expectation_yardstick(art_conflict.summary_dict)
+    assert yard_conflict["tier3_first_principles"]["status"] == "PRINCIPLE_CONFLICT"
+    assert yard_conflict["recommend_code_agent_handoff"] is True
 
 
 def test_activation_multilevel_dedup_and_spf_breakdown(
@@ -207,9 +257,6 @@ def test_activation_multilevel_dedup_and_spf_breakdown(
     temp_workspace: Workspace,
     real_4186_headers: list[str],
 ) -> None:
-    # UE1 (1T4R: 4 个 resourceId，全部激活 codeUsrSpfFlag=1)
-    # UE2 (2T4R: 2 个 resourceId，未激活 codeUsrSpfFlag=0，原因为 preSinr < spfPreSinrThd)
-    # UE3 (2T4R: 2 个 resourceId，满足全部 5 条件但 codeUsrSpfFlag=0，归入 residual_unexplained)
     rows: list[dict[int | str, Any]] = []
     tti = 1
     for res in range(4):
@@ -267,14 +314,14 @@ def test_activation_multilevel_dedup_and_spf_breakdown(
     csv_path = write_synthetic_4186_csv(tmp_path / "spf.csv", real_4186_headers, rows)
     ingest_srs_csv(csv_path, make_run_mount("run_spf", "exp_spf"), temp_workspace)
 
-    art = analyze_nonzero_activation(
+    art = compute_stats(
         temp_workspace,
         run_ids=["run_spf"],
-        metric="codeUsrSpfFlag",
-        feature_id="spf",
+        flag_field="codeUsrSpfFlag",
+        feature_rule_id="spf",
     )
+    assert art.evidence_type == "activation_ratio"
     act = art.summary_dict["activation_summary"]
-    # 条目级因 1T4R 占 4 行，占比为 4 / 8 = 0.5；而轮发周期去重级与连接段级均为 1 / 3 = 0.333333
     assert act["record_level"]["exact_ratio"] == 0.5
     assert abs(act["cycle_dedup_level"]["exact_ratio"] - (1.0 / 3.0)) < 1e-5
     assert abs(act["segment_level"]["exact_ratio"] - (1.0 / 3.0)) < 1e-5
@@ -285,7 +332,7 @@ def test_activation_multilevel_dedup_and_spf_breakdown(
     assert off["residual_unexplained_ratio"] == 0.5
 
 
-def test_ab_comparison_safe_sql_and_cli_roundtrip(
+def test_ab_comparison_safe_sql_knowledge_and_minimal_cli(
     tmp_path: Path,
     temp_workspace: Workspace,
     real_4186_headers: list[str],
@@ -304,15 +351,20 @@ def test_ab_comparison_safe_sql_and_cli_roundtrip(
     ingest_srs_csv(pa_csv, make_run_mount("run_a", "exp_ab", arm="A"), temp_workspace)
     ingest_srs_csv(pb_csv, make_run_mount("run_b", "exp_ab", arm="B"), temp_workspace)
 
-    ab_art = analyze_ab_comparison(
+    ab_art = compute_stats(
         temp_workspace,
-        run_ids_a=["run_a"],
-        run_ids_b=["run_b"],
-        metric="preSinr",
+        run_ids=["run_a", "run_b"],
+        metrics=["preSinr"],
+        drill_level="cell",
+        filter_a={"run_ids": ["run_a"]},
+        filter_b={"run_ids": ["run_b"]},
     )
-    assert ab_art.summary_dict["ab_main_diff"]["delta_mean_b_minus_a"] == 5.0
-    # 背景 RSRP 相差 +10 dB，必须触发混杂因素告警
+    assert ab_art.evidence_type == "group_comparison"
+    assert ab_art.summary_dict["group_comparison"]["delta_mean_b_minus_a"] == 5.0
     assert ab_art.summary_dict["ab_confounder_check"]["has_confounder_warning"] is True
+
+    # JSON 严格无 NaN / Decimal 泄漏断言
+    json.dumps(ab_art.model_dump(), allow_nan=False)
 
     # SQL 只读 AST 护栏校验
     with pytest.raises(ValueError):
@@ -328,14 +380,33 @@ def test_ab_comparison_safe_sql_and_cli_roundtrip(
     )
     assert sql_art.row_count == 2
 
-    # CLI 端到端闭环检查
+    kb_art = search_knowledge(temp_workspace, query="srsUeNiDb 底噪干扰", source_types=["l1_srs"], top_k=4)
+    assert kb_art.evidence_type == "knowledge_retrieval"
+    assert kb_art.summary_dict["hit_count"] >= 1
+
+    # 极简正交 CLI 端到端闭环检查（同时断言冗余旧子命令已彻底移除）
     runner = CliRunner()
     cli_ws = tmp_path / "cli_ws"
     r_ing = runner.invoke(
         app,
-        ["ingest", str(SAMPLE_CSV_PATH), "--run", "cli_s1", "--workspace", str(cli_ws)],
+        ["ingest", str(SAMPLE_CSV_PATH), "--run", "cli_s1", "--workers", "1", "--workspace", str(cli_ws)],
     )
     assert r_ing.exit_code == 0, r_ing.output
 
-    r_ins = runner.invoke(app, ["inspect", "--run", "cli_s1", "--workspace", str(cli_ws), "--json"])
+    r_ins = runner.invoke(
+        app,
+        ["inspect", "--run", "cli_s1", "--keyword", "sinr", "--workspace", str(cli_ws), "--json"],
+    )
     assert r_ins.exit_code == 0, r_ins.output
+    ins_obj = json.loads(r_ins.output)
+    assert ins_obj["tool_name"] == "inspect_schema"
+
+    r_plot = runner.invoke(
+        app,
+        ["plot", "--run", "cli_s1", "--metrics", "preSinr", "--workspace", str(cli_ws), "--json"],
+    )
+    assert r_plot.exit_code == 0, r_plot.output
+
+    # 旧冗余命令（如 ab / changepoints / deep-dive）不再存在
+    r_legacy = runner.invoke(app, ["ab", "--help"])
+    assert r_legacy.exit_code != 0

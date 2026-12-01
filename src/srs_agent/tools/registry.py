@@ -1,4 +1,9 @@
-"""工具产物注册表：不可变三联产物落盘（Parquet + WebGL HTML + JSON）、SHA-256 校验、指纹幂等复用与 v4.7 覆盖审计。"""
+"""工具产物注册表（v5.1）：
+- 不可变三联产物落盘（Parquet + 纯散点 WebGL HTML + JSON）与 SHA-256 校验；
+- 精确查询指纹（query_fingerprint）幂等缓存复用；
+- 剥离调参旋钮的语义指纹（semantic_fingerprint）供 Layer 3 防空转门卫识别换窗/换桶假进展；
+- 基于 flow_status = 'VALID_FLOW' 的作用域覆盖完整性审计。
+"""
 
 from __future__ import annotations
 
@@ -14,11 +19,122 @@ import pyarrow.parquet as pq
 from srs_agent.data.workspace import Workspace
 from srs_agent.schemas import CoverageStatus, ToolArtifact, safe_json_dumps, utc_now_iso
 
+_CORE_SCOPE_KEYS = (
+    "cell_keys",
+    "logic_cell_ids",
+    "crntis",
+    "segment_ids",
+    "resource_ids",
+    "rb_range",
+    "domain_id",
+    "slot_range",
+    "stitch_across_crnti",
+)
+
 
 def compute_query_fingerprint(tool_name: str, params: dict[str, Any]) -> str:
-    """对工具名与规范化参数生成确定性 SHA-256 指纹（经 safe_json_dumps 严格清洗）。"""
+    """对工具名与完整规范化参数生成确定性 SHA-256 指纹（用于完全一致调用的缓存复用）。"""
     canonical = safe_json_dumps({"tool": tool_name, "params": params}, sort_keys=True)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def normalize_core_scope(scope: Any) -> dict[str, Any]:
+    """提取决定观测子集的核心 Scope 过滤项，忽略顺序与空字段。"""
+    if scope is None:
+        return {}
+    raw: dict[str, Any]
+    if hasattr(scope, "model_dump"):
+        raw = scope.model_dump()
+    elif isinstance(scope, dict):
+        raw = dict(scope)
+    else:
+        return {}
+
+    cleaned: dict[str, Any] = {}
+    for k in _CORE_SCOPE_KEYS:
+        val = raw.get(k)
+        if val is None or val == [] or val is False:
+            continue
+        if isinstance(val, list) and k not in ("slot_range", "rb_range"):
+            cleaned[k] = sorted(val, key=str)
+        elif isinstance(val, tuple):
+            cleaned[k] = list(val)
+        else:
+            cleaned[k] = val
+    return cleaned
+
+
+def compute_semantic_fingerprint(
+    tool_name: str,
+    evidence_type: str,
+    run_ids: list[str] | None = None,
+    metrics: list[str] | None = None,
+    drill_level: str | None = None,
+    core_scope: Any = None,
+    extra_semantic_key: str | None = None,
+) -> str:
+    """生成剥离调参旋钮（window_slots, bin_width, limit, max_rows, min_samples, SQL 空白等）的语义指纹。
+
+    仅保留：(tool_name, evidence_type, sorted(run_ids), sorted(metrics), drill_level, core_scope, extra_semantic_key)。
+    用于在 Layer 3 Gate 中精准拦截“仅仅把 window_slots 从 2000 改成 1000 或换 SQL 写法反复空转”的假进展。
+    """
+    payload = {
+        "tool": tool_name,
+        "evidence_type": evidence_type,
+        "runs": sorted({str(r) for r in (run_ids or [])}),
+        "metrics": sorted({str(m) for m in (metrics or [])}),
+        "drill_level": str(drill_level or "default"),
+        "core_scope": normalize_core_scope(core_scope),
+        "extra": extra_semantic_key or "",
+    }
+    canonical = safe_json_dumps(payload, sort_keys=True)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _infer_semantic_fingerprint_from_params(
+    tool_name: str,
+    evidence_type: str,
+    query_params: dict[str, Any],
+) -> str:
+    run_ids: list[str] = []
+    if query_params.get("run_ids"):
+        run_ids.extend(str(x) for x in query_params["run_ids"])
+    if query_params.get("run_id"):
+        run_ids.append(str(query_params["run_id"]))
+    for k in ("run_ids_a", "run_ids_b"):
+        if query_params.get(k):
+            run_ids.extend(str(x) for x in query_params[k])
+
+    metrics: list[str] = []
+    if query_params.get("metrics"):
+        metrics.extend(str(m) for m in query_params["metrics"])
+    for mk in ("metric", "flag_field", "metric_x", "metric_y"):
+        if query_params.get(mk):
+            metrics.append(str(query_params[mk]))
+
+    scope_obj = query_params.get("scope") or query_params.get("scope_filter")
+    drill_level = query_params.get("drill_level")
+    extra_parts: list[str] = []
+    if query_params.get("group_by"):
+        gb = query_params["group_by"]
+        if isinstance(gb, list):
+            extra_parts.append("gb=" + ",".join(sorted(str(x) for x in gb)))
+        else:
+            extra_parts.append(f"gb={gb}")
+    if query_params.get("record_id") is not None:
+        extra_parts.append(f"rec={query_params['record_id']}")
+    if query_params.get("query"):
+        extra_parts.append(f"q={str(query_params['query']).strip().lower()}")
+
+    return compute_semantic_fingerprint(
+        tool_name=tool_name,
+        evidence_type=evidence_type,
+        run_ids=run_ids,
+        metrics=metrics,
+        drill_level=str(drill_level) if drill_level else None,
+        core_scope=scope_obj,
+        extra_semantic_key="|".join(extra_parts) if extra_parts else None,
+    )
 
 
 def _hash_bytes_or_file(path: Path | None) -> str:
@@ -88,12 +204,18 @@ class ArtifactStore:
         units: dict[str, str] | None = None,
         limitations: list[str] | None = None,
         chart_builder: Callable[[str, Path], Path] | None = None,
+        semantic_fingerprint: str | None = None,
         reuse_cached: bool = True,
     ) -> ToolArtifact:
         fp = compute_query_fingerprint(tool_name, query_params)
+        sem_fp = semantic_fingerprint or _infer_semantic_fingerprint_from_params(
+            tool_name, evidence_type, query_params
+        )
         if reuse_cached:
             cached = self.find_by_fingerprint(fp)
             if cached is not None:
+                if not cached.semantic_fingerprint:
+                    cached = cached.model_copy(update={"semantic_fingerprint": sem_fp})
                 return cached
 
         artifact_id = f"art_{uuid.uuid4().hex[:10]}"
@@ -124,6 +246,7 @@ class ArtifactStore:
             grain=grain,
             coverage_status=coverage_status,
             query_fingerprint=fp,
+            semantic_fingerprint=sem_fp,
             parquet_path=str(pq_path) if pq_path else None,
             chart_html_path=str(html_path) if html_path else None,
             sha256=digest,
@@ -146,9 +269,9 @@ class ArtifactStore:
                 """
                 INSERT INTO artifacts (
                     artifact_id, tool_name, evidence_type, grain, coverage_status,
-                    query_fingerprint, parquet_path, chart_html_path, artifact_json_path,
-                    sha256, row_count, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    query_fingerprint, semantic_fingerprint, parquet_path, chart_html_path,
+                    artifact_json_path, sha256, row_count, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     artifact.artifact_id,
@@ -157,6 +280,7 @@ class ArtifactStore:
                     artifact.grain,
                     artifact.coverage_status,
                     artifact.query_fingerprint,
+                    artifact.semantic_fingerprint,
                     artifact.parquet_path,
                     artifact.chart_html_path,
                     str(json_path),
@@ -175,7 +299,7 @@ def evaluate_scope_coverage(
     scope_params: list[Any] | None = None,
     assumed_complete: bool = False,
 ) -> tuple[CoverageStatus, int, list[str]]:
-    """统一评估当前查询范围下的覆盖完整性、流控丢弃、短行补空、损坏拒收行与 PARTIAL_READY 轮次状态。"""
+    """统一评估当前查询范围下的覆盖完整性、流控截断（flow_status != 'VALID_FLOW'）、短行补空、损坏拒收行与 PARTIAL_READY 状态。"""
     files = workspace.list_source_files(run_ids=run_ids, source_type="L1_SRS")
     failed_files = workspace.list_failed_files(run_ids=run_ids)
     if not files:
@@ -200,10 +324,16 @@ def evaluate_scope_coverage(
         )
 
     with workspace.connect_duckdb(run_ids=run_ids) as con:
+        audit_cols = {r[0] for r in con.execute("DESCRIBE v_audit_rows").fetchall()}
+        flow_expr = (
+            "CASE WHEN flow_status != 'VALID_FLOW' THEN 1 ELSE 0 END"
+            if "flow_status" in audit_cols
+            else "CASE WHEN is_flow_ctrl_dropped THEN 1 ELSE 0 END"
+        )
         q = f"""
             SELECT
                 COUNT(*) AS total_cnt,
-                COALESCE(SUM(CASE WHEN is_flow_ctrl_dropped THEN 1 ELSE 0 END), 0) AS flow_cnt
+                COALESCE(SUM({flow_expr}), 0) AS flow_cnt
             FROM v_audit_rows
             {scope_where_sql}
         """
@@ -218,7 +348,7 @@ def evaluate_scope_coverage(
     if has_incomplete_source:
         if flow_cnt > 0:
             limitations.append(
-                f"Scope has {flow_cnt} TLV flow-control truncated rows."
+                f"Scope has {flow_cnt} TLV flow-control truncated rows (flow_status != VALID_FLOW)."
             )
         if assumed_complete:
             return "assumed_complete", flow_cnt, limitations

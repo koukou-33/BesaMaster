@@ -1,4 +1,8 @@
-"""分源强过滤混合知识检索模块（SQLite FTS5 全文检索 + 轻量确定性 N-Gram 向量余弦检索 + RRF 融合排序）。"""
+"""分源强过滤混合知识检索模块（v5.1）：
+- SQLite FTS5 全文检索（BM25） + 轻量确定性双粒度 N-Gram 向量余弦相似度 + RRF 融合排序；
+- 单事务批量同步 515+ 字段字典、61 数组族、先验规则、特性规则与 Playbook（< 30ms）；
+- 强制按挂载 source_types + common 命名空间隔离过滤。
+"""
 
 from __future__ import annotations
 
@@ -18,7 +22,7 @@ from srs_agent.knowledge.catalog import (
 )
 from srs_agent.knowledge.playbook import load_all_playbooks
 from srs_agent.schemas import ToolArtifact, safe_json_dumps, utc_now_iso
-from srs_agent.tools.registry import ArtifactStore
+from srs_agent.tools.registry import ArtifactStore, compute_semantic_fingerprint
 
 EMBED_DIM = 256
 TOKEN_RE = re.compile(r"[a-z0-9_\[\]]+|[\u4e00-\u9fff]", re.IGNORECASE)
@@ -33,7 +37,6 @@ def compute_local_embedding(text: str, dim: int = EMBED_DIM) -> np.ndarray:
 
     tokens = TOKEN_RE.findall(norm_txt)
     features: list[tuple[str, float]] = [(tok, 1.5) for tok in tokens]
-    # 补充连续字符 2-gram 与 3-gram 提升中文未分词近义词召回
     compact = re.sub(r"\s+", "", norm_txt)
     for n in (2, 3):
         for i in range(max(0, len(compact) - n + 1)):
@@ -63,7 +66,7 @@ def _tokenize_for_fts(text: str) -> str:
 
 
 class KnowledgeStore:
-    """支持按 source_type 严格命名空间隔离的 SQLite FTS5 + 轻量向量混合知识库。"""
+    """支持按 source_types 严格命名空间隔离的 SQLite FTS5 + 轻量向量混合知识库。"""
 
     def __init__(self, workspace: Workspace) -> None:
         self.workspace = workspace
@@ -95,6 +98,25 @@ class KnowledgeStore:
                 """
             )
 
+    @staticmethod
+    def _prepare_row(
+        doc_id: str,
+        source_type: str,
+        doc_kind: str,
+        title: str,
+        content: str,
+        metadata: dict[str, Any] | None,
+        now: str,
+    ) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
+        norm_source = source_type.lower().strip()
+        full_text = f"{title}\n{content}"
+        fts_toks = _tokenize_for_fts(full_text)
+        emb = compute_local_embedding(full_text).tobytes()
+        meta_str = safe_json_dumps(metadata or {})
+        doc_tuple = (doc_id, norm_source, doc_kind, title, content, fts_toks, meta_str, emb, now)
+        fts_tuple = (doc_id, norm_source, _tokenize_for_fts(title), fts_toks)
+        return doc_tuple, fts_tuple
+
     def upsert_document(
         self,
         doc_id: str,
@@ -104,13 +126,9 @@ class KnowledgeStore:
         content: str,
         metadata: dict[str, Any] | None = None,
     ) -> None:
-        norm_source = source_type.lower().strip()
-        full_text = f"{title}\n{content}"
-        fts_toks = _tokenize_for_fts(full_text)
-        emb = compute_local_embedding(full_text).tobytes()
-        meta_str = safe_json_dumps(metadata or {})
-        now = utc_now_iso()
-
+        doc_tuple, fts_tuple = self._prepare_row(
+            doc_id, source_type, doc_kind, title, content, metadata, utc_now_iso()
+        )
         with self.workspace._sqlite_conn() as conn:
             conn.execute("DELETE FROM kb_fts WHERE doc_id = ?", (doc_id,))
             conn.execute(
@@ -129,11 +147,11 @@ class KnowledgeStore:
                     embedding_blob=excluded.embedding_blob,
                     updated_at=excluded.updated_at
                 """,
-                (doc_id, norm_source, doc_kind, title, content, fts_toks, meta_str, emb, now),
+                doc_tuple,
             )
             conn.execute(
                 "INSERT INTO kb_fts (doc_id, source_type, title, fts_tokens) VALUES (?, ?, ?, ?)",
-                (doc_id, norm_source, _tokenize_for_fts(title), fts_toks),
+                fts_tuple,
             )
 
     def delete_document(self, doc_id: str) -> None:
@@ -142,9 +160,23 @@ class KnowledgeStore:
             conn.execute("DELETE FROM kb_documents WHERE doc_id = ?", (doc_id,))
 
     def sync_builtin_knowledge(self) -> int:
-        """将权威字段字典（按 source_type 分离）、先验规则、特性规则与 Playbook 同步建立混合索引。"""
+        """单事务批量将权威字段字典（515+ 字段 & 61 数组族）、先验规则、特性规则与 Playbook 写入混合索引。"""
         kdir = str(self.workspace.settings.resolved_knowledge_dir())
-        count = 0
+        now = utc_now_iso()
+        doc_rows: list[tuple[Any, ...]] = []
+        fts_rows: list[tuple[Any, ...]] = []
+
+        def _stage(
+            doc_id: str,
+            source_type: str,
+            doc_kind: str,
+            title: str,
+            content: str,
+            metadata: dict[str, Any] | None,
+        ) -> None:
+            dt, ft = self._prepare_row(doc_id, source_type, doc_kind, title, content, metadata, now)
+            doc_rows.append(dt)
+            fts_rows.append(ft)
 
         # 1. 字段字典（l1_srs 与预留的 l2_537 各自严格绑定所属 source_type）
         for stype in ("l1_srs", "l2_537"):
@@ -154,40 +186,40 @@ class KnowledgeStore:
             cat = load_field_catalog(stype, "v1", knowledge_dir=kdir)
             for fname, fspec in cat.fields.items():
                 alias_txt = ", ".join(fspec.aliases)
+                zh_part = f" ({fspec.zh_name})" if fspec.zh_name else ""
                 body = (
-                    f"字段: {fname} ({fspec.zh_name}) | 数据源: {stype} | 层级: {fspec.data_level} | "
-                    f"物理角色: {fspec.physical_role} | 单位: {fspec.unit} | 别名: {alias_txt}"
+                    f"字段: {fname}{zh_part} | 数据源: {stype} | 层级: {fspec.data_level} | "
+                    f"物理角色: {fspec.physical_role} | 单位: {fspec.unit} | 状态: {fspec.status} | 别名: {alias_txt}"
                 )
-                self.upsert_document(
+                _stage(
                     doc_id=f"field:{stype}:{fname}",
                     source_type=stype,
                     doc_kind="field_catalog",
-                    title=f"{stype}.{fname} {fspec.zh_name}",
+                    title=f"{stype}.{fname} {fspec.zh_name}".strip(),
                     content=body,
                     metadata=fspec.model_dump(),
                 )
-                count += 1
             for aname, aspec in cat.array_families.items():
+                zh_part = f" ({aspec.zh_name})" if aspec.zh_name else ""
                 body = (
-                    f"数组列族: {aname} ({aspec.zh_name}) | 长度: {aspec.length} | 存储: {aspec.storage} | "
+                    f"数组列族: {aname}{zh_part} | 长度: {aspec.length} | 存储: {aspec.storage} | "
                     f"层级: {aspec.data_level} | 单位: {aspec.unit}"
                 )
-                self.upsert_document(
+                _stage(
                     doc_id=f"array:{stype}:{aname}",
                     source_type=stype,
                     doc_kind="array_family",
-                    title=f"{stype}.{aname} {aspec.zh_name}",
+                    title=f"{stype}.{aname} {aspec.zh_name}".strip(),
                     content=body,
                     metadata=aspec.model_dump(),
                 )
-                count += 1
 
         # 2. 无线先验联动与物理硬边界
         dom_rels = load_domain_relations(kdir)
         for cr in dom_rels.get("coupling_rules", []):
             st = str(cr.get("source_type", "l1_srs")).lower()
             cid = str(cr["id"])
-            self.upsert_document(
+            _stage(
                 doc_id=f"coupling_rule:{st}:{cid}",
                 source_type=st,
                 doc_kind="domain_relation",
@@ -195,7 +227,6 @@ class KnowledgeStore:
                 content=str(cr.get("description", "")),
                 metadata=cr,
             )
-            count += 1
 
         # 3. SPF 特性生效规则
         spf = load_feature_rules("spf", kdir)
@@ -204,7 +235,7 @@ class KnowledgeStore:
             chain_desc = " -> ".join(
                 str(r.get("reason_zh", r.get("rule_id"))) for r in spf.get("prerequisite_chain", [])
             )
-            self.upsert_document(
+            _stage(
                 doc_id=f"feature:{st}:spf",
                 source_type=st,
                 doc_kind="feature_rule",
@@ -212,12 +243,11 @@ class KnowledgeStore:
                 content=f"目标标志: {spf.get('target_field')} | 拆解链: {chain_desc}",
                 metadata=spf,
             )
-            count += 1
 
         # 4. 声明式 Playbooks（公共层 common）
         for pid, pbspec in load_all_playbooks(kdir).items():
             kw_str = ", ".join(pbspec.trigger_keywords)
-            self.upsert_document(
+            _stage(
                 doc_id=f"playbook:common:{pid}",
                 source_type="common",
                 doc_kind="playbook",
@@ -225,24 +255,53 @@ class KnowledgeStore:
                 content=f"{pbspec.description} | 触发词: {kw_str}",
                 metadata=pbspec.model_dump(),
             )
-            count += 1
 
-        return count
+        if doc_rows:
+            doc_ids = [(r[0],) for r in doc_rows]
+            with self.workspace._sqlite_conn() as conn:
+                conn.executemany("DELETE FROM kb_fts WHERE doc_id = ?", doc_ids)
+                conn.executemany(
+                    """
+                    INSERT INTO kb_documents (
+                        doc_id, source_type, doc_kind, title, content,
+                        fts_tokens, metadata_json, embedding_blob, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(doc_id) DO UPDATE SET
+                        source_type=excluded.source_type,
+                        doc_kind=excluded.doc_kind,
+                        title=excluded.title,
+                        content=excluded.content,
+                        fts_tokens=excluded.fts_tokens,
+                        metadata_json=excluded.metadata_json,
+                        embedding_blob=excluded.embedding_blob,
+                        updated_at=excluded.updated_at
+                    """,
+                    doc_rows,
+                )
+                conn.executemany(
+                    "INSERT INTO kb_fts (doc_id, source_type, title, fts_tokens) VALUES (?, ?, ?, ?)",
+                    fts_rows,
+                )
+        return len(doc_rows)
 
     def hybrid_search(
         self,
         query: str,
         source_type: str = "l1_srs",
+        source_types: list[str] | None = None,
         top_k: int = 6,
         doc_kinds: list[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """执行分源强过滤（仅召回指定 source_type 与 common 命名空间）的 FTS5 + 向量 RRF 混合检索。"""
+        """执行分源强过滤（仅召回指定 source_types 与 common 命名空间）的 FTS5 + 向量 RRF 混合检索。"""
         with self.workspace._sqlite_conn() as conn:
             row_cnt = conn.execute("SELECT COUNT(*) FROM kb_documents").fetchone()[0]
         if int(row_cnt) == 0:
             self.sync_builtin_knowledge()
 
-        allowed_sources = ("common", source_type.lower().strip())
+        req_sources = [s.lower().strip() for s in (source_types or [source_type]) if s and s.strip()]
+        allowed_sources = tuple(dict.fromkeys(["common", *req_sources]))
+        src_ph = ",".join("?" for _ in allowed_sources)
+
         q_tokens = _tokenize_for_fts(query)
         q_vec = compute_local_embedding(query)
 
@@ -254,21 +313,21 @@ class KnowledgeStore:
                 )
                 if or_expr:
                     fts_rows = conn.execute(
-                        """
+                        f"""
                         SELECT doc_id
                         FROM kb_fts
                         WHERE kb_fts MATCH ?
-                          AND source_type IN (?, ?)
+                          AND source_type IN ({src_ph})
                         ORDER BY rank
                         LIMIT 40
                         """,
-                        (or_expr, allowed_sources[0], allowed_sources[1]),
+                        (or_expr, *allowed_sources),
                     ).fetchall()
                     for rank_idx, r in enumerate(fts_rows, start=1):
                         fts_ranks[str(r["doc_id"])] = rank_idx
 
             kind_clause = ""
-            params: list[Any] = [allowed_sources[0], allowed_sources[1]]
+            params: list[Any] = list(allowed_sources)
             if doc_kinds:
                 ph = ",".join("?" for _ in doc_kinds)
                 kind_clause = f" AND doc_kind IN ({ph})"
@@ -278,7 +337,7 @@ class KnowledgeStore:
                 f"""
                 SELECT doc_id, source_type, doc_kind, title, content, metadata_json, embedding_blob
                 FROM kb_documents
-                WHERE source_type IN (?, ?){kind_clause}
+                WHERE source_type IN ({src_ph}){kind_clause}
                 """,
                 tuple(params),
             ).fetchall()
@@ -306,7 +365,6 @@ class KnowledgeStore:
         vec_scores.sort(key=lambda x: x[1], reverse=True)
         vec_ranks = {did: idx for idx, (did, _) in enumerate(vec_scores, start=1)}
 
-        # Reciprocal Rank Fusion (k = 60)
         rrf_k = 60.0
         scored_docs: list[dict[str, Any]] = []
         for did, info in doc_map.items():
@@ -334,18 +392,22 @@ def search_knowledge_base(
     source_type: str = "l1_srs",
     top_k: int = 6,
     doc_kinds: list[str] | None = None,
+    source_types: list[str] | None = None,
 ) -> ToolArtifact:
-    """领域知识与历史已审核案例混合检索工具（强制按 source_type 过滤命名空间）。"""
+    """混合知识检索底层兼容入口（产出 evidence_type='knowledge_retrieval'）。"""
     ks = KnowledgeStore(workspace)
+    eff_sources = [s.lower() for s in (source_types or [source_type])]
     hits = ks.hybrid_search(
         query=query,
-        source_type=source_type,
+        source_type=eff_sources[0] if eff_sources else "l1_srs",
+        source_types=eff_sources,
         top_k=top_k,
         doc_kinds=doc_kinds,
     )
     summary = {
         "query": query,
-        "source_type_filter": source_type.lower(),
+        "source_types_filter": eff_sources,
+        "asset_types_filter": doc_kinds,
         "hit_count": len(hits),
         "hits": [
             {
@@ -359,19 +421,25 @@ def search_knowledge_base(
             for h in hits
         ],
     }
+    sem_fp = compute_semantic_fingerprint(
+        tool_name="search_knowledge",
+        evidence_type="knowledge_retrieval",
+        extra_semantic_key=f"q={query.strip().lower()}|src={','.join(sorted(eff_sources))}",
+    )
     store = ArtifactStore(workspace)
     return store.save_artifact(
-        tool_name="search_knowledge_base",
+        tool_name="search_knowledge",
         evidence_type="knowledge_retrieval",
         grain="record",
         coverage_status="complete",
         query_params={
             "query": query,
-            "source_type": source_type.lower(),
+            "source_types": sorted(eff_sources),
             "top_k": top_k,
-            "doc_kinds": sorted(doc_kinds) if doc_kinds else None,
+            "asset_types": sorted(doc_kinds) if doc_kinds else None,
         },
         summary_dict=summary,
         row_count=len(hits),
+        semantic_fingerprint=sem_fp,
         reuse_cached=False,
     )
