@@ -1,112 +1,67 @@
 # 存放路径：knowledge_assets/field_catalog/_concepts.yaml
-# 职责：公共物理角色定义、第一性原理因果图与 8 个统一系统坐标列契约
+# 职责：跨数据源（L1 SRS / L2 537 / 信令）共享的系统坐标、物理角色本体与第一性原理因果图
 
 schema_version: concepts.v1
 
+# 1. 所有分源 Parquet 宽表统一携带的 8 个系统坐标列（由 ETL 注入，禁止被业务表头覆盖）
 system_coordinates:
   - name: record_id
     dtype: int64
-    description: 全局唯一确定性记录主键（高 32 位为文件序号，低 32 位为原始文件数据行号）
+    description: 数据集内全局唯一原始记录标识
   - name: run_id
     dtype: string
-    description: 所属测试轮次标识
+    description: 所属测试轮次 ID（关联 runs 表，区分 A/B 组与 repetition）
   - name: file_id
     dtype: string
-    description: 所属源文件唯一标识
+    description: 来源文件 ID（关联 source_files 表，与 file_row_id 联合定位原始 CSV 行）
   - name: file_row_id
     dtype: int64
-    description: 源文件内 1-based 逻辑数据行号（不含表头）
+    description: 原始 CSV 内从 1 开始的逻辑数据行号（不含表头）
   - name: domain_id
     dtype: string
-    description: 连续时钟域标识（时钟重置或跨分片无法校准时切分新域）
+    description: 连续无线时钟域标识（时钟重置或时间倒退时切分）
   - name: radio_slot
     dtype: int64
-    description: 统一展开无线时隙号（30kHz 下每 slot = 500us，20480 slots = 10.24s）
+    description: 30 kHz 下展开后的统一无线时隙坐标（cycle_id * 20480 + frm * 20 + slot_in_frame，每 slot 500 us）
   - name: cell_key
     dtype: string
-    description: 小区唯一组合键（如 cell_{logicCellId}_{l2PhyCellInst}）
+    description: 标准化小区标识（单源默认映射自 logicCellId）
   - name: segment_id
     dtype: string
-    description: 用户连续在线连接段标识（同域同小区同 CRNTI 按最大缺口阈值切分）
+    description: 轮内观测连接段标识（同 run + cell + crnti 按 180s 间隔切分）
 
+# 2. 公共物理角色本体（各数据源字典通过 physical_role 映射到此处，避免规则组合爆炸）
 physical_roles:
-  TIME_COORD:
-    zh_name: 时间坐标
-    description: 帧号、子帧号、时隙号、TTI 计数与墙钟采集时间
-  IDENTITY:
-    zh_name: 实体身份
-    description: 小区、物理小区实例、用户 C-RNTI 与任务用户计数
-  FREQ_RESOURCE:
-    zh_name: 时频与空口资源
-    description: RB 起始/长度、轮发资源 ID、配置资源数与天线位图
-  LAYER_COUNT:
-    zh_name: 空间流数
-    description: 用户有效传输层数/流数（如 1/2/4/8 流）
-  PROPAGATION_DELAY:
-    zh_name: 传播时延
-    description: 时间提前量 TA 与到达时间测量
-  SINR:
-    zh_name: 信干噪比
-    description: 预估或后验 SINR（dB）
-  SIGNAL_POWER:
-    zh_name: 有用信号功率
-    description: 用户/端口/通道/波束级 RSRP（dBm，支持线性功率均值）
-  INTERFERENCE_NOISE:
-    zh_name: 干扰与底噪
-    description: 用户/小区/天线/波束级底噪干扰 NI（dBm，支持线性功率均值）
-  CHANNEL_DISPERSION:
-    zh_name: 信道色散与动态
-    description: 最大时延扩展 DS、莱斯 K 因子与多普勒等级
-  BF_GAIN:
-    zh_name: 波束赋形增益
-    description: 瞬时波束赋形 SINR 增益及分子分母分量
-  THRESHOLD:
-    zh_name: 算法门限
-    description: 特性准入或切换门限参数
-  FEATURE_SWITCH:
-    zh_name: 特性配置开关
-    description: 小区级或用户级算法使能开关
-  FEATURE_FLAG:
-    zh_name: 特性运行状态标志
-    description: 算法实际激活标志、DTX 状态或模型枚举
-  DIAGNOSTIC_ARRAY:
-    zh_name: 高维诊断数组
-    description: 天线/波束/RB/PDP 级细粒度向量（折叠存入附表）
+  IDENTITY: 身份与归属标识（小区、终端、资源）
+  TIME_COORD: 墙钟与无线帧/时隙时间坐标
+  FREQ_RESOURCE: 频域 RB、BWP 与梳齿资源配置
+  LAYER_COUNT: 空间流数 / 秩配置
+  SIGNAL_POWER: 接收有用信号功率（如 RSRP，支持线性功率均值）
+  INTERFERENCE_NOISE: 底噪与干扰功率（如 NI，支持线性功率均值与高分位）
+  SINR: 信干噪比（依赖 SIGNAL_POWER 与 INTERFERENCE_NOISE）
+  PROPAGATION_DELAY: 传播时延 / 距离指示（如 TA）
+  CHANNEL_DISPERSION: 信道时延扩展 / 多径 / 多普勒色散特征
+  BF_GAIN: 波束赋形增益及其分子/分母
+  FEATURE_SWITCH: 特性配置开关（多为小区级或用户级静态/半静态配置）
+  FEATURE_FLAG: 特性实际生效标志（用于非零占比与三值归因）
+  THRESHOLD: 特性触发或保护门限
+  DIAGNOSTIC_ARRAY: 高维天线/波束/频域/PDP 数组（折叠为 LIST 存入附表）
 
-principle_relations:
-  - id: signal_up_noise_stable_sinr_up
-    when_role_x: SIGNAL_POWER
-    x_direction: up
-    min_abs_delta_x: 1.0
-    control_role: INTERFERENCE_NOISE
-    max_abs_delta_control: 1.5
-    expect_role_y: SINR
-    expected_y_direction: up
-    summary: "SIGNAL_POWER ↑ & INTERFERENCE_NOISE ≈ -> SINR ↑"
-  - id: signal_down_noise_stable_sinr_down
-    when_role_x: SIGNAL_POWER
-    x_direction: down
-    min_abs_delta_x: 1.0
-    control_role: INTERFERENCE_NOISE
-    max_abs_delta_control: 1.5
-    expect_role_y: SINR
-    expected_y_direction: down
-    summary: "SIGNAL_POWER ↓ & INTERFERENCE_NOISE ≈ -> SINR ↓"
-  - id: noise_up_signal_stable_sinr_down
-    when_role_x: INTERFERENCE_NOISE
-    x_direction: up
-    min_abs_delta_x: 1.0
-    control_role: SIGNAL_POWER
-    max_abs_delta_control: 1.5
-    expect_role_y: SINR
-    expected_y_direction: down
-    summary: "INTERFERENCE_NOISE ↑ & SIGNAL_POWER ≈ -> SINR ↓"
-  - id: noise_down_signal_stable_sinr_up
-    when_role_x: INTERFERENCE_NOISE
-    x_direction: down
-    min_abs_delta_x: 1.0
-    control_role: SIGNAL_POWER
-    max_abs_delta_control: 1.5
-    expect_role_y: SINR
-    expected_y_direction: up
-    summary: "INTERFERENCE_NOISE ↓ & SIGNAL_POWER ≈ -> SINR ↑"
+# 3. 第一性原理因果预期表（推导结果在报告中标记为 principle_inference，不替代源码精确公式）
+first_principles:
+  - rule_id: fp_sinr_from_rsrp_ni
+    condition: "SIGNAL_POWER up AND INTERFERENCE_NOISE stable"
+    expected: "SINR up"
+    note: "若反向下降，提示可能存在高 RSRP 限幅、滤波滞后或估计异常，建议交接 Code Agent 核查源码"
+  - rule_id: fp_sinr_from_ni_spike
+    condition: "INTERFERENCE_NOISE up AND SIGNAL_POWER stable"
+    expected: "SINR down"
+    note: "底噪/干扰抬升导致信干噪比恶化，常伴随 BF_GAIN 下降"
+  - rule_id: fp_move_away_ta_rsrp
+    condition: "PROPAGATION_DELAY slow_up"
+    expected: "SIGNAL_POWER slow_down"
+    note: "正常拉远移动通常伴随 RSRP 缓降；若 TA 瞬间阶跃超物理车速上限，优先排查定时估计异常或抓错径"
+  - rule_id: fp_dispersion_bf_gain
+    condition: "CHANNEL_DISPERSION sharp_up AND SIGNAL_POWER stable"
+    expected: "BF_GAIN down"
+    note: "多径时延扩展或高速多普勒骤增会削弱信道相关性与波束赋形增益"

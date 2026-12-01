@@ -158,6 +158,7 @@ class Workspace:
                     grain TEXT NOT NULL,
                     coverage_status TEXT NOT NULL,
                     query_fingerprint TEXT NOT NULL,
+                    semantic_fingerprint TEXT NOT NULL DEFAULT '',
                     parquet_path TEXT,
                     chart_html_path TEXT,
                     artifact_json_path TEXT NOT NULL,
@@ -168,7 +169,15 @@ class Workspace:
                 CREATE INDEX IF NOT EXISTS idx_artifacts_fp ON artifacts(query_fingerprint);
                 """
             )
-            # 幂等向前兼容迁移（自动为已有 v4.5 旧库补充 v4.7 新列）
+            # 幂等向前兼容迁移（自动为已有旧库补充 v4.7 / v5.1 新列）
+            art_cols = {r["name"] for r in conn.execute("PRAGMA table_info(artifacts)").fetchall()}
+            if "semantic_fingerprint" not in art_cols:
+                conn.execute(
+                    "ALTER TABLE artifacts ADD COLUMN semantic_fingerprint TEXT NOT NULL DEFAULT ''"
+                )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_artifacts_sem_fp ON artifacts(semantic_fingerprint);"
+            )
             run_cols = {r["name"] for r in conn.execute("PRAGMA table_info(runs)").fetchall()}
             if "input_paths_json" not in run_cols:
                 conn.execute("ALTER TABLE runs ADD COLUMN input_paths_json TEXT NOT NULL DEFAULT '[]'")
@@ -527,7 +536,7 @@ class Workspace:
                         """
                         CREATE VIEW v_l1_srs_valid AS
                         SELECT * FROM v_audit_rows
-                        WHERE NOT is_flow_ctrl_dropped
+                        WHERE flow_status = 'VALID_FLOW'
                           AND is_valid_ue_layer
                           AND radio_slot IS NOT NULL;
                         """
@@ -614,6 +623,12 @@ class Workspace:
             ph = ",".join("?" for _ in scope.resource_ids)
             clauses.append(f"{prefix}resourceId IN ({ph})")
             params.extend(scope.resource_ids)
+        if scope.rb_range is not None:
+            rb_lo, rb_hi = scope.rb_range
+            clauses.append(
+                f"({prefix}freqUserRbStart < ? AND ({prefix}freqUserRbStart + COALESCE({prefix}freqUserRbNum, 1)) > ?)"
+            )
+            params.extend([int(rb_hi), int(rb_lo)])
         if scope.domain_id:
             clauses.append(f"{prefix}domain_id = ?")
             params.append(scope.domain_id)

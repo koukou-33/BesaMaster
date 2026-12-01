@@ -1,10 +1,11 @@
-"""四套核心数据契约与全链路 JSON 边界类型安全清洗契约（v4.7）。
+"""四套核心跨层数据契约与全链路 JSON 边界类型安全清洗契约（v5.1）。
 
-防线覆盖：
-1. sanitize_json_value(): 递归将 Decimal / NumPy 标量与数组 / NaN / Inf / datetime / Path / UUID / pd.NA
-   收敛为严格 JSON 兼容的 Python 原生类型；
-2. safe_json_dumps(): 全局强制 allow_nan=False，杜绝输出非标准 JSON 字面量 NaN/Infinity 导致内网网关 400 或 SqliteSaver 崩溃；
-3. ToolArtifact / VerifiedClaim / FinalReport 入口挂载 Pydantic @field_validator(mode="before") 自动净化。
+包含：
+1. RunMount / AnalysisContext（含 analysis_depth: OBSERVE|DIAGNOSE 与 subject_assertion）
+2. ToolArtifact（含双层指纹 query_fingerprint + semantic_fingerprint，入口强制类型安全清洗）
+3. GoalItem / AgentState
+4. VerifiedClaim / FinalReport
+5. sanitize_json_value() 与 safe_json_dumps(..., allow_nan=False) 三道防线出口
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from pathlib import Path
 from typing import Any, Literal, TypedDict
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 ArmType = Literal["A", "B", "SINGLE", "BATCH"]
 RunStatus = Literal["READY", "PARTIAL_READY", "FAILED"]
@@ -30,11 +31,15 @@ CsvStructureStatus = Literal[
     "EXTRA_COLS_TRUNCATED",
     "UNPARSEABLE_REJECTED",
 ]
-FlowStatus = Literal["VALID", "INVALID_FLOW_CTRL"]
+FlowStatus = Literal["VALID_FLOW", "INVALID_FLOW_CTRL", "INVALID_BLOCK_KEY"]
+DrillLevel = Literal["cell", "segment", "resource", "freq_rb"]
+AnalysisDepth = Literal["OBSERVE", "DIAGNOSE"]
 GrainType = Literal[
     "record",
+    "cell",
     "resource",
     "segment",
+    "freq_rb",
     "window",
     "segment_window",
     "change_point",
@@ -47,6 +52,8 @@ GoalStatus = Literal["PENDING", "VERIFIED", "BOUNDARY_REACHED", "UNRESOLVED"]
 OutputMode = Literal["CONCLUSIVE", "FACT_ONLY_NEED_EXPERT", "PARTIAL_BUDGET"]
 EvidenceKind = Literal["fact", "statistical_association", "principle_inference"]
 
+USER_ASSERTED_SINGLE_SUBJECT = "USER_ASSERTED_SINGLE_SUBJECT"
+
 
 def utc_now_iso() -> str:
     return datetime.now(UTC).isoformat()
@@ -57,7 +64,6 @@ def sanitize_json_value(val: Any) -> Any:
     if val is None or isinstance(val, bool | str):
         return val
 
-    # 注意 bool 是 int 子类，已在上方优先分支返回
     if isinstance(val, int) and not isinstance(val, np.integer):
         return val
 
@@ -83,7 +89,6 @@ def sanitize_json_value(val: Any) -> Any:
     if isinstance(val, np.ndarray):
         return [sanitize_json_value(item) for item in val.tolist()]
 
-    # 处理 pandas NA / NaT（不强行导入 pandas，通过类名与属性零开销识别）
     tname = type(val).__name__
     if tname in ("NAType", "NaTType"):
         return None
@@ -143,7 +148,7 @@ class RunMount(BaseModel):
 
 
 class ScopeFilter(BaseModel):
-    """统一分析过滤范围（支持小区、UE、连接段、资源、左闭右开时间窗与精确记录集）。"""
+    """统一分析过滤范围（支持小区、UE、连接段、资源、RB 区间、左闭右开时间窗与单主体拼接）。"""
 
     model_config = ConfigDict(frozen=True)
 
@@ -152,6 +157,7 @@ class ScopeFilter(BaseModel):
     crntis: list[int] | None = None
     segment_ids: list[str] | None = None
     resource_ids: list[int] | None = None
+    rb_range: tuple[int, int] | None = None
     domain_id: str | None = None
     slot_range: tuple[int, int] | None = None
     record_ids: list[int] | None = None
@@ -180,6 +186,8 @@ class AnalysisContext(BaseModel):
     primary_grain: GrainType = "record"
     matched_playbook_id: str | None = None
     execution_mode: Literal["PLAYBOOK", "EXPLORATORY"] = "EXPLORATORY"
+    analysis_depth: AnalysisDepth = "OBSERVE"
+    subject_assertion: str | None = None
     budget: BudgetConfig = Field(default_factory=BudgetConfig)
 
 
@@ -202,7 +210,7 @@ class ColumnProfileEntry(BaseModel):
 
 
 class WaveformFeatures(BaseModel):
-    """折线 6 维正交波形形态特征。"""
+    """6 维正交波形形态特征（图形数据化）。"""
 
     model_config = ConfigDict(frozen=True)
 
@@ -245,7 +253,7 @@ class WaveformFeatures(BaseModel):
 
 
 class ToolArtifact(BaseModel):
-    """2. 不可变工具产物（折线/大表“一拆为三”绑定同一 artifact_id，入口强制类型安全清洗）。"""
+    """2. 不可变工具产物（散点/大表“一拆为三”绑定同一 artifact_id，含双层指纹与入口强清洗）。"""
 
     model_config = ConfigDict(frozen=True)
 
@@ -255,6 +263,7 @@ class ToolArtifact(BaseModel):
     grain: str
     coverage_status: CoverageStatus
     query_fingerprint: str
+    semantic_fingerprint: str = ""
     parquet_path: str | None = None
     chart_html_path: str | None = None
     sha256: str
@@ -264,6 +273,14 @@ class ToolArtifact(BaseModel):
     units: dict[str, str] = Field(default_factory=dict)
     limitations: list[str] = Field(default_factory=list)
     created_at: str = Field(default_factory=utc_now_iso)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _ensure_semantic_fp(cls, data: Any) -> Any:
+        if isinstance(data, dict) and not data.get("semantic_fingerprint"):
+            data = dict(data)
+            data["semantic_fingerprint"] = str(data.get("query_fingerprint", ""))
+        return data
 
     @field_validator("summary_dict", mode="before")
     @classmethod
@@ -302,6 +319,7 @@ class VerifiedClaim(BaseModel):
     evidence_kind: EvidenceKind
     artifact_ids: list[str]
     statement: str
+    drill_level: str | None = None
     metrics: dict[str, float | int | str | None] = Field(default_factory=dict)
     units: dict[str, str] = Field(default_factory=dict)
 

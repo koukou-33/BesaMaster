@@ -1,5 +1,5 @@
-"""Code Agent 离线/在线双态协同接口（code_handoff.py）：
-1. 离线态：校验并导入由 Code Agent 从基带 C/C++ 源码提取的字段字典补丁（含 code_ref、unit、scale、哨兵值）；
+"""Code Agent 离线/在线双态协同接口（code_handoff.py，v5.1 适配 field_catalog.v2 状态机）：
+1. 离线态：校验并导入由 Code Agent 从基带 C/C++ 源码提取的字段字典补丁（自动标记 status=VERIFIED_BY_CODE）；
 2. 在线态：当 Data Agent 触达数据边界或违背物理预期时，生成带 SHA-256 证据绑定、不含原始敏感 CSV 与密钥的交接 ZIP 包。
 """
 
@@ -34,7 +34,8 @@ def validate_and_apply_code_catalog_patch(
     if not cat_path.exists():
         raise FileNotFoundError(f"Target catalog file does not exist: {cat_path}")
 
-    raw_cat = yaml.safe_load(cat_path.read_text(encoding="utf-8"))
+    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+    raw_cat = yaml.load(cat_path.read_text(encoding="utf-8"), Loader=loader)
     fields_section: dict[str, Any] = raw_cat.setdefault("fields", {})
 
     field_updates = patch_payload.get("field_updates", {})
@@ -53,29 +54,39 @@ def validate_and_apply_code_catalog_patch(
             )
 
         existing = fields_section.get(fname, {})
-        # 严禁离线补丁篡改 never_drop 核心白名单列序号
-        if (
-            existing.get("never_drop") is True
-            and "col_index" in upd
-            and int(upd["col_index"]) != int(existing["col_index"])
-        ):
+        if existing.get("never_drop") is True and upd.get("never_drop") is False:
             raise ValueError(
-                f"Refusing to alter locked col_index of core whitelist field '{fname}'."
+                f"Refusing to disable never_drop protection on core whitelist field '{fname}'."
             )
 
         merged = dict(existing)
-        for allowed_k in ("unit", "scale", "code_ref", "sentinel_values", "extreme_bounds", "zh_name", "data_level"):
+        allowed_keys = (
+            "status",
+            "dtype",
+            "physical_role",
+            "data_level",
+            "zh_name",
+            "unit",
+            "scale",
+            "code_ref",
+            "sentinel_values",
+            "extreme_bounds",
+            "aliases",
+        )
+        for allowed_k in allowed_keys:
             if allowed_k in upd:
                 merged[allowed_k] = upd[allowed_k]
+        if code_ref and "status" not in upd:
+            merged["status"] = "VERIFIED_BY_CODE"
 
         applied_diffs.append(
             {
                 "field": fname,
                 "before": {
-                    k: existing.get(k) for k in ("unit", "scale", "code_ref")
+                    k: existing.get(k) for k in ("status", "unit", "scale", "code_ref")
                 },
                 "after": {
-                    k: merged.get(k) for k in ("unit", "scale", "code_ref")
+                    k: merged.get(k) for k in ("status", "unit", "scale", "code_ref")
                 },
             }
         )
@@ -126,9 +137,12 @@ def build_online_code_handoff_bundle(
         file_sha = hashlib.sha256(jpath.read_bytes()).hexdigest()
 
         sd = art.summary_dict
-        for mk in ("metric", "metric_x", "metric_y"):
+        for mk in ("metric", "metric_x", "metric_y", "flag_field"):
             if sd.get(mk):
                 involved_metrics.add(str(sd[mk]))
+        for m_item in sd.get("metrics", []):
+            if isinstance(m_item, str):
+                involved_metrics.add(m_item)
 
         yard = sd.get("expectation_yardstick", {})
         if isinstance(yard, dict):
@@ -145,9 +159,9 @@ def build_online_code_handoff_bundle(
 
         off_bd = sd.get("off_group_breakdown", {})
         if isinstance(off_bd, dict) and int(off_bd.get("residual_unexplained_count", 0)) > 0:
-            involved_metrics.add(str(sd.get("metric", "codeUsrSpfFlag")))
+            involved_metrics.add(str(sd.get("flag_field") or sd.get("metric") or "codeUsrSpfFlag"))
             investigation_tasks.append(
-                f"核查 `{sd.get('metric')}` 赋值分支是否存在 CSV 未导出的内部互斥条件或二级滤波标志（当前残余未解释样本={off_bd['residual_unexplained_count']} 条）。"
+                f"核查 `{sd.get('flag_field') or sd.get('metric')}` 赋值分支是否存在 CSV 未导出的内部互斥条件或二级滤波标志（当前残余未解释样本={off_bd['residual_unexplained_count']} 条）。"
             )
 
         verified_artifacts.append(
@@ -168,7 +182,8 @@ def build_online_code_handoff_bundle(
         field_code_refs.append(
             {
                 "field_name": fspec.name,
-                "col_index": fspec.col_index,
+                "status": fspec.status,
+                "tlv_segment": fspec.tlv_segment,
                 "unit": fspec.unit,
                 "scale": fspec.scale,
                 # 严格防幻觉契约：字典未登记源码位置时显式标记 NOT_PROVIDED，绝不伪造 .c 行号！
@@ -182,7 +197,7 @@ def build_online_code_handoff_bundle(
         )
 
     manifest = {
-        "schema": "srs-code-handoff.v1",
+        "schema": "srs-code-handoff.v2",
         "created_at": utc_now_iso(),
         "analysis_id": analysis_id,
         "question": ctx.get("question", ""),

@@ -1,4 +1,4 @@
-"""Pydantic Settings 全局配置加载模块（兼容 Analysis-Helper LLM_* 环境变量与分节点模型覆盖）。"""
+"""Pydantic Settings 全局配置加载模块（v5.1：支持多进程向量化 ETL 并发与内存预算配置）。"""
 
 from __future__ import annotations
 
@@ -40,26 +40,27 @@ class Settings(BaseSettings):
         default=360_000,
         validation_alias="SRS_SEGMENT_MAX_GAP_SLOTS",
     )
-    chart_line_break_slots: int = Field(
-        default=4_000,
-        validation_alias="SRS_CHART_LINE_BREAK_SLOTS",
-    )
     chart_warn_points: int = Field(
         default=500_000,
         validation_alias="SRS_CHART_WARN_POINTS",
     )
 
-    # DuckDB 资源护栏
+    # DuckDB 与多进程并发资源护栏（4,000 列宽表建议单实例 >= 4GB 内存、2 线程）
     duckdb_memory_limit: str = Field(
-        default="2GB",
+        default="4GB",
         validation_alias="SRS_DUCKDB_MEMORY_LIMIT",
     )
     duckdb_threads: int = Field(
-        default=4,
+        default=2,
         validation_alias="SRS_DUCKDB_THREADS",
     )
+    ingest_workers: int = Field(
+        default=1,
+        ge=1,
+        validation_alias="SRS_INGEST_WORKERS",
+    )
 
-    # 内部 OpenAI 兼容模型配置（兼容 Analysis-Helper 的单 LLM_MODEL 配置及分节点覆盖）
+    # 内部 OpenAI 兼容模型配置
     llm_provider: str = Field(default="openai_compatible", validation_alias="LLM_PROVIDER")
     llm_base_url: str = Field(default="", validation_alias="LLM_BASE_URL")
     llm_api_key: str = Field(default="", validation_alias="LLM_API_KEY")
